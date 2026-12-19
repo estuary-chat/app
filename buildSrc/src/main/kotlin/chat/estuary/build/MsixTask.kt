@@ -15,8 +15,11 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
+import org.xml.sax.SAXParseException
+import org.xml.sax.helpers.DefaultHandler
 import java.io.File
 import javax.inject.Inject
+import javax.xml.parsers.DocumentBuilderFactory
 
 /**
  * Packs Compose's app folder (`createDistributable`, a jpackage app image) into an MSIX, on
@@ -103,6 +106,7 @@ abstract class MsixTask @Inject constructor(
 
         logos.get().asFile.copyRecursively(File(root, "Assets"))
         File(root, "AppxManifest.xml").writeText(manifest())
+        checkWellFormed(File(root, "AppxManifest.xml"))
 
         // The logos' index (resources.pri), from which Windows picks each size. Made from a folder
         // holding Assets/ alone: its names must be the manifest's (Files/Assets/…), and indexing
@@ -176,8 +180,9 @@ abstract class MsixTask @Inject constructor(
             |        <desktop:Extension Category="windows.startupTask" Executable="$STARTUP_LAUNCHER.exe" EntryPoint="Windows.FullTrustApplication">
             |          <desktop:StartupTask TaskId="$STARTUP_LAUNCHER" Enabled="false" DisplayName="${xml(name)}" />
             |        </desktop:Extension>
-            |        <!-- `$EXECUTION_ALIAS --mcp` for MCP clients that start their servers themselves (Claude
-            |             Desktop): a packaged app's own path can't be run by other apps. -->
+            |        <!-- The `$EXECUTION_ALIAS` command, which MCP clients that start their servers themselves
+            |             (Claude Desktop) run with the MCP switch: a packaged app's own path can't be run by
+            |             other apps. No double hyphens in XML comments: makepri refuses the manifest. -->
             |        <uap3:Extension Category="windows.appExecutionAlias" Executable="${xml(name)}.exe" EntryPoint="Windows.FullTrustApplication">
             |          <uap3:AppExecutionAlias>
             |            <desktop:ExecutionAlias Alias="$EXECUTION_ALIAS" />
@@ -196,6 +201,17 @@ abstract class MsixTask @Inject constructor(
             |</Package>
             |
         """.trimMargin()
+    }
+
+    /** makepri says only "Appx manifest not found or is invalid": say where and why instead. */
+    private fun checkWellFormed(file: File) {
+        try {
+            DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+                .apply { setErrorHandler(DefaultHandler()) }
+                .parse(file)
+        } catch (e: SAXParseException) {
+            throw GradleException("${file.name} isn't well-formed XML (line ${e.lineNumber}): ${e.message}")
+        }
     }
 
     private fun xml(text: String) = text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
