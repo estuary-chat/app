@@ -33,6 +33,8 @@ keystore.properties
 *.keystore
 *.p12
 *.pfx
+# The keys folder whole: the Mac certificate's files (.p12.base64, .password) match none of the above
+/keys/
 # Local build settings (the desktop's MSIX identity and signing certificate), as GitHub's variables
 /.env
 # The key export Play asks for when enrolling in Play App Signing (pepk's encrypted key)

@@ -183,14 +183,18 @@ hand such an APK out.
 **Releases from CI (GitHub Actions).** `.github/workflows/release.yml` runs when a tag like `v0.5.1` is pushed. It:
 
 1. builds the signed APK and app bundle (`ci/release-build.sh`, in the build image);
-2. attaches `Estuary-0.5.1.apk`, `Estuary-0.5.1.aab` and their `SHA256SUMS` to the GitHub release for the tag, with `changelog/0.5.1.md` as the release notes.
+2. tries the APK on an emulator (`ci/try-android.sh`, the `android-try` job, from 0.8.1): installed
+   and opened as people would, it must still be running a minute later with nothing of it in the
+   crash log. The runner's x86_64 system image runs the arm64-only app through Google's ARM
+   translation, R8's output and the Rust core included. 0.3.0 and 0.8.0 crashed at every start,
+   which no build step had noticed;
+3. attaches `Estuary-0.5.1.apk`, `Estuary-0.5.1.aab` and their `SHA256SUMS` to the GitHub release for the tag, with `changelog/0.5.1.md` as the release notes, if the APK passed its try.
 
 The `.aab` is what goes to Google Play (uploaded by hand); Play App Signing uses the release key,
 so Play's builds and the APK can update each other. Estuary has no update checks of its own since
-0.4.0. The build stops if:
+0.4.0. Nothing is built if the tag doesn't match `versionName` or `changelog/<version>.md` is
+missing (the `plan` job checks both, from 0.8.1). The Android build stops if:
 
-- the tag doesn't match `versionName`;
-- `changelog/<version>.md` is missing;
 - the build image doesn't have the NDK, Rust and Gradle versions the repository pins;
 - the APK or the app bundle isn't signed with the release certificate;
 - Android couldn't load one of the APK's classes (`ci/check-apk.py`): a class whose superclass or
@@ -386,8 +390,19 @@ a rebuilt core alone left the old one in the installers.
 Mac DMG (arm64), with the release core, next to the Android release, from a version tag (pushed, or chosen by hand: the
 release environment gives its secrets only to tags matching v*). The MSI, EXE, DEB, RPM,
 AppImage and DMG files go into the GitHub release; the MSIX (Store identity) stays in the run's
-`desktop-windows-*` artifacts for the Microsoft Store. A failed desktop build doesn't hold back
-the Android release. Each job builds one core, the release one, and reads the bindings from it;
+`desktop-windows-*` artifacts for the Microsoft Store. From 0.8.1 each package is tried before it's
+uploaded, installed and started as people would get it, with its MCP server turned on in a fresh
+data folder: the server must answer (initialize, the tools, and `list_accounts`, which goes through
+the Rust core) and the app must still be running a minute later (`ci/try-desktop.sh`, `.ps1`).
+The MSI is installed silently and uninstalled again, which must keep the data folder; the DEB with
+apt in a bare Ubuntu container and the RPM with dnf in a Fedora one, each removed again
+(`ci/try-linux.sh`); the AppImage and the Mac app on the runner. A package that fails stays out
+and the job shows red; the MSIX and the EXE go with the MSI's try. The logs are in the run's
+`*-try` artifacts. Publishing doesn't wait for anything but the plan: the release gets whatever
+was built and passed its try, so a failed build (Android's too) holds back nothing else, and a
+re-run or the tag moved to a fix adds its files later. The site offers each file from the newest
+release that has it (estuary-chat/site, `src/lib/release.js`), labelled with that release's
+version when it's an older one. Each job builds one core, the release one, and reads the bindings from it;
 that build runs on its own before the rest (the runners have 16 GB; the first Android run, with
 two Rust builds at once, was killed). A run by hand from a branch (Run workflow › Use workflow
 from › the branch) is a dry run: everything built as for a release, without the release environment's
@@ -406,6 +421,18 @@ With `ESTUARY_SIGN_CERT` set, the launcher, the core, the MSI and the EXE must s
 open-source notices are `desktop/src/main/resources/licenses.json` (`python tools/gen_licenses.py
 desktop`: the core's crates for the desktop targets, the JVM libraries the installers carry and the
 Java runtime).
+
+**DEB scripts** (from 0.8.1; `buildSrc/…/DebPackage.kt`): jpackage's DEB adds and removes the
+app-menu entry with `xdg-desktop-menu` under `set -e`, which fails ("No writable system menu
+directory found") where the menu folders desktop environments bring are missing
+(`/etc/xdg/menus`, `/usr/share/desktop-directories`: WSL, minimal installs, Sway or i3). The
+install then stopped half-configured, and removing or updating failed the same way. After
+`packageDeb` the package is unpacked with `dpkg-deb`, those two lines get `|| true` and it's
+packed again (xz, owned by root); the release's try installs and removes it in a bare Ubuntu
+container. jpackage's scripts aren't copied into the repository (they're the JDK's, GPL), and
+Compose 1.13 keeps jpackage's resource folder internal. The RPM's scripts run the same commands
+(an install only warns; an uninstall fails, `sudo rpm -e --noscripts estuary` gets around it);
+nothing on the Ubuntu runners edits an RPM after the fact, so that waits for a rebuild of it.
 
 **AppImage** (`./gradlew :desktop:packageAppImageFile`, on Linux; `buildSrc/…/AppImageTask.kt`):
 it packs a copy of `createDistributable`'s folder, which every installer is made from since Compose

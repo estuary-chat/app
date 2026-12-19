@@ -1,9 +1,10 @@
 # Estuary
 
-Estuary is an Android messaging app that shows Matrix and WhatsApp chats in one inbox. Matrix
-connects to any homeserver you choose; WhatsApp connects directly from the phone as a linked
-device. There are no bridges and no hosted service. The app is a Kotlin and Jetpack Compose UI
-over a Rust core, which does the networking and storage.
+Estuary is a messaging app for Android, Windows, Linux and macOS that shows Matrix and WhatsApp
+chats in one inbox. Matrix connects to any homeserver you choose; WhatsApp connects directly from
+your device as a linked device. There are no bridges and no hosted service. The UI is Kotlin and
+Compose Multiplatform, shared by the Android and desktop apps, over a Rust core that does the
+networking and storage.
 
 > This readme covers only the basics. Everything else (the architecture, how each part works and
 > the decisions behind it, pinned dependencies, known limitations, the roadmap and
@@ -12,8 +13,15 @@ over a Rust core, which does the networking and storage.
 
 ## Status
 
-Version 0.8.0 (version code 18), package `chat.estuary`, for arm64 phones with Android 12 or
-later. The release notes of each version since 0.3.0 are in [changelog/](changelog/).
+Version 0.8.0 (version code 18), package `chat.estuary`. It runs on:
+
+- arm64 phones and tablets with Android 12 or later;
+- Windows 10 and 11, x64 and ARM64;
+- Linux, x64 and ARM64: a DEB for Ubuntu 24.04, Debian 13 and newer, an RPM, and an AppImage;
+- macOS on Apple silicon. It's signed but not notarised, so macOS asks you to allow it once
+  (System Settings › Privacy & Security › Open Anyway).
+
+The release notes of each version since 0.3.0 are in [changelog/](changelog/).
 
 - Matrix accounts need a homeserver with native sliding sync (MSC4186), which current Synapse and
   matrix.org have. Sign-in rejects servers that don't.
@@ -34,14 +42,21 @@ The rest is under [Known limitations](decisions.md#known-limitations).
   scheduled messages, and translating messages with what the phone has.
 - **Chats and groups:** chat info, members and roles, invite links, Matrix room permissions and
   WhatsApp group settings.
-- **Calls:** Matrix calls that work with Element X and Element Call, and WhatsApp
-  voice, video and group calls in Estuary, or handed to WhatsApp or the phone app.
+- **WhatsApp Status and Channels** (off until you turn them on in Preferences): watch, react to
+  and post status updates; follow channels by link, and read, react and vote in them.
+- **Calls:** Matrix calls that work with Element X and Element Call, and WhatsApp voice, video and
+  group calls in Estuary (on the computer too, with screen sharing), or handed to WhatsApp or the
+  phone app.
 - **Notifications** with direct reply and bubbles. Matrix can use push (Firebase or UnifiedPush);
   WhatsApp keeps a connection open in the background.
 - **Privacy:** app lock, locked chats and screenshot blocking. Estuary sends nothing to its
   developers: no analytics, no ads, no tracking, no update checks.
 - **Backup file:** your accounts, chats and settings in one file locked with a passphrase, to move
-  to a new phone.
+  to a new device.
+- **On the computer:** a layout with a side rail and each screen beside the chat list, chats in
+  windows of their own, right-click menus, files dragged in or pasted, the system's notifications,
+  a tray icon (with muting for a while), the unread count on the taskbar or Dock, starting with
+  the computer, and Windows' own file dialogs.
 - **Keyboard and desktop modes:** on the computer, choose messages with ↑ and act on them with
   commands (/react, /edit, /attach…); on Samsung DeX and other Android desktop modes, Estuary
   switches to its computer layout when a mouse is connected.
@@ -51,13 +66,15 @@ The rest is under [Known limitations](decisions.md#known-limitations).
 
 ## Getting it
 
+- **The website:** <https://estuary.devs.surf>, with the downloads for each system.
 - **Google Play:** <https://play.google.com/store/apps/details?id=chat.estuary>
 - **GitHub releases:** <https://github.com/estuary-chat/app/releases>, with the signed APK, the
-  desktop installers (Windows, Linux, and macOS for Apple silicon) and their SHA-256
-  checksums.
+  desktop installers (Windows MSI and EXE; Linux DEB, RPM and AppImage; the macOS DMG) and their
+  SHA-256 checksums.
 
-Both are signed with the same key, so either can update the other. The APK doesn't update itself:
-Estuary has no update checks of its own.
+The APK and Google Play's version are signed with the same key, so either can update the other.
+Nothing updates itself, as Estuary has no update checks of its own: install a newer release over
+the old one, and your data stays.
 
 ## Building
 
@@ -91,9 +108,26 @@ The first build compiles matrix-sdk, aws-lc (TLS crypto) and SQLite from source:
 the Rust code only recompiles our own crates (see [Rust crates](decisions.md#rust-crates)) and
 relinks.
 
-Release builds, signing, CI, how the Rust build is wired into Gradle and the build options are in
-[decisions.md](decisions.md#building); build errors are under
-[Troubleshooting](decisions.md#troubleshooting).
+### Desktop build
+
+The desktop app needs the JDK and rustup from the table above, but no Android SDK or NDK. On
+Windows it needs the MSVC C++ build tools too; on Linux, a few system packages (ALSA's and GLib's
+headers, clang 21 and others: see [Desktop installers](decisions.md#desktop-installers)).
+
+```sh
+./gradlew :desktop:run                 # start the app, with the Rust core built for this computer
+./gradlew :desktop:packageMsi          # Windows installer (also packageExe, packageMsix)
+./gradlew :desktop:packageDeb          # Linux (also packageRpm, packageAppImageFile)
+./gradlew :desktop:createDistributable # the app's folder alone (a Mac's .app)
+```
+
+Installers are made only for the system they're built on, into
+`desktop/build/compose/binaries/main/`. They carry the quicker dev build of the core unless you
+add `-Pestuary.desktopCore=release`, which is what releases use.
+
+Release builds, signing, CI (which tries every package before it's published), how the Rust
+build is wired into Gradle and the build options are in [decisions.md](decisions.md#building);
+build errors are under [Troubleshooting](decisions.md#troubleshooting).
 
 ## Licence
 

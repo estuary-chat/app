@@ -1,6 +1,7 @@
 import chat.estuary.build.AppImageTask
 import chat.estuary.build.MsixTask
 import chat.estuary.build.WindowsPe
+import chat.estuary.build.DebPackage
 import chat.estuary.build.WindowsSigning
 import chat.estuary.build.hostLibraryFileName
 import javax.inject.Inject
@@ -299,6 +300,16 @@ tasks.matching { it.name in setOf("packageMsi", "packageExe", "packageReleaseMsi
         // The EXE is jpackage's own wrapper around the MSI, made from a template like the launcher.
         installers.forEach { WindowsPe.dropStaleCertificateTable(it, logger) }
         WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, installers)
+    }
+}
+
+// The DEB installs, updates and uninstalls on systems without the desktop's menu folders (WSL,
+// minimal installs): jpackage's scripts would stop there (DebPackage, buildSrc, says why).
+tasks.matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }.configureEach {
+    val out = layout.buildDirectory.dir("compose/binaries/${if (name.contains("Release")) "main-release" else "main"}/deb").get().asFile
+    val services = signing
+    doLast {
+        out.listFiles { file -> file.extension == "deb" }.orEmpty().forEach { DebPackage.allowMenuFailures(services.exec, logger, it) }
     }
 }
 

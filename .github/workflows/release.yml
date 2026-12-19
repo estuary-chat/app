@@ -7,19 +7,25 @@
 #
 # - android: the signed APK and app bundle (ci/release-build.sh, in the CI image). The bundle (.aab)
 #   is what goes to Google Play; Estuary has no update server of its own.
+# - android-try: the APK installed and opened on an emulator (ci/try-android.sh): it must still be
+#   running a minute later with no crash, or the APK and bundle stay out of the release.
 # - desktop: the installers, each built on the system and CPU it's for (jpackage can't build for
 #   another; the arm64 runners are free for public repositories): Windows MSI, EXE and MSIX, Linux
 #   DEB, RPM and AppImage, x64 and arm64. The MSIX carries Partner Center's identity and goes to the
 #   Microsoft Store (the run's desktop-windows-* artifacts), not into the release. macOS: a DMG
 #   for Apple silicon, signed with Estuary's self-signed certificate (not
 #   notarised), so macOS asks people to allow it once (System Settings › Privacy & Security ›
-#   Open Anyway). It must still be running a minute after
-#   it starts, or it stays out.
-# - publish: the GitHub release for the tag, with the APK, the bundle, the MSI, EXE, DEB, RPM,
-#   AppImage and DMG files and their SHA-256 (SHA256SUMS). A desktop build that failed doesn't hold back
-#   the Android release: re-run it, or move the tag to a fix and push it again. A run for a release
-#   that exists builds only what it lacks (plan; by hand, Run workflow › builds chooses), and
-#   publish adds those files, keeping the ones it has.
+#   Open Anyway). Each package is tried before it's uploaded, installed and started as people
+#   would (ci/try-desktop.sh and .ps1, ci/try-linux.sh): its MCP server must answer (the app and
+#   its Rust core started) and it must still be running a minute later; the Windows MSI and the
+#   Linux packages are uninstalled again too. One that fails stays out (and the job shows red);
+#   the MSIX and the EXE go with the MSI's try. The logs are in the run's *-try artifacts.
+# - publish: the GitHub release for the tag, with whatever was built and passed its try: the APK,
+#   the bundle, the MSI, EXE, DEB, RPM, AppImage and DMG files, and their SHA-256 (SHA256SUMS). A
+#   build that failed holds back nothing else; its files come with a re-run, or with the tag moved to
+#   a fix and pushed again: a run for a release that exists builds only what it lacks (plan; by
+#   hand, Run workflow › builds chooses), and publish adds those files, keeping the ones it has. The
+#   site offers each file from the newest release that has it (estuary-chat/site, src/lib/release.js).
 #
 # In Settings › Environments › release (deployment rule: tags matching v*):
 #   Secrets  ESTUARY_KEYSTORE_BASE64    keys/estuary-release.jks, base64-encoded
@@ -86,11 +92,13 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
     steps:
-      # Only the file that has the version.
+      # Only the file that has the version, and the release notes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: android/build.gradle.kts
+          sparse-checkout: |
+            android/build.gradle.kts
+            changelog/
           sparse-checkout-cone-mode: false
 
       - id: plan
@@ -113,6 +121,13 @@ jobs:
             echo "::notice::Dry run for $TAG: nothing is published"
           fi
           VERSION="${TAG#v}"
+          # A release's tag is its version, and it has notes: checked before anything builds.
+          if [ "$dry_run" = false ]; then
+            grep -q "^ *versionName = \"$VERSION\"" android/build.gradle.kts \
+              || { echo "::error::Tag $TAG doesn't match versionName in android/build.gradle.kts"; exit 1; }
+            [ -f "changelog/$VERSION.md" ] \
+              || { echo "::error::changelog/$VERSION.md is missing: it's the release's notes"; exit 1; }
+          fi
           # wanted <build> <the file that shows the release has it>
           wanted() {
             case "$BUILDS" in
@@ -207,6 +222,47 @@ jobs:
           name: android
           path: dist/
           if-no-files-found: error
+
+  # The APK as people get it: installed on an emulator and opened (ci/try-android.sh). Only if this
+  # passes do the APK and the bundle (the same app) go into the release.
+  android-try:
+    needs: [plan, android]
+    if: ${{ needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android
+          path: android
+
+      # The emulator needs KVM, which the runner has but only root may use.
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Try it
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: bash ci/try-android.sh "android/Estuary-${TAG#v}.apk" try
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: android-try
+          path: try
+          if-no-files-found: ignore
+          retention-days: 14
 
   # One build per system and CPU, as plan lists them: windows-x64 (windows-2025), windows-arm64
   # (windows-11-arm), linux-x64 (ubuntu-24.04), linux-arm64 (ubuntu-24.04-arm), macos-arm64
@@ -392,30 +448,47 @@ jobs:
           done
           echo "APP=$app" >> "$GITHUB_ENV"
 
-      # Started as a user would, the app must still be running a minute later (the core started and
-      # the window came up), or the DMG stays out of the release. Its output and the core's log go
-      # into the run's desktop-macos-arm64-try artifact.
+      # Each package tried as people would use it (ci/try-desktop.sh and .ps1, ci/try-linux.sh): one
+      # that passes is copied to desktop/build/checked/<kind>/, which is what's uploaded, so a package
+      # that failed, or wasn't tried, stays out of the release. A failed try doesn't stop the job (the
+      # rest still goes out); the last step shows it red. Logs: the run's desktop-<name>-try artifact.
       - name: Try it (macOS)
+        id: try-macos
         if: runner.os == 'macOS'
+        continue-on-error: true
         run: |
-          mkdir -p try
-          "$APP/Contents/MacOS/Estuary" > try/output.txt 2>&1 &
-          pid=$!
-          sleep 60
-          if kill -0 "$pid" 2>/dev/null; then
-            echo "Estuary is running after 60 seconds"
-            kill "$pid"; wait "$pid" 2>/dev/null || true
-          else
-            status=0
-            wait "$pid" || status=$?
-            echo "::error::Estuary exited within 60 seconds (status $status); see the try artifact"
-            failed=1
-          fi
-          cp -R "$HOME/Library/Application Support/Estuary/core/logs" try/ 2>/dev/null || true
-          exit "${failed:-0}"
+          bash ci/try-desktop.sh "$HOME/Library/Application Support/Estuary" try "$APP/Contents/MacOS/Estuary"
+          mkdir -p desktop/build/checked/dmg
+          cp desktop/build/compose/binaries/main/dmg/*.dmg desktop/build/checked/dmg/
+
+      # The MSI installed, started and uninstalled; the EXE (jpackage's wrapper around it) and the
+      # MSIX (the same app, for the Store) go with it.
+      - name: Try it (Windows)
+        id: try-windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $main = 'desktop/build/compose/binaries/main'
+          $msi = Get-ChildItem "$main/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { throw 'No MSI was built' }
+          ./ci/try-desktop.ps1 -Msi $msi.FullName -Out try
+          foreach ($kind in 'msi', 'exe', 'msix') {
+            New-Item -ItemType Directory -Force "desktop/build/checked/$kind" | Out-Null
+            Copy-Item "$main/$kind/*.$kind" "desktop/build/checked/$kind/"
+          }
+
+      # Xvfb is the AppImage's display on the runner; the DEB and RPM bring their own in their containers.
+      - name: Try it (Linux)
+        id: try-linux
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          sudo apt-get install --yes xvfb > /dev/null
+          bash ci/try-linux.sh desktop/build/compose/binaries/main desktop/build/checked try
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ always() && runner.os == 'macOS' }}
+        if: ${{ always() }}
         with:
           name: desktop-${{ matrix.name }}-try
           path: try
@@ -425,24 +498,30 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
-          path: |
-            desktop/build/compose/binaries/main/msi/*.msi
-            desktop/build/compose/binaries/main/exe/*.exe
-            desktop/build/compose/binaries/main/msix/*.msix
-            desktop/build/compose/binaries/main/deb/*.deb
-            desktop/build/compose/binaries/main/rpm/*.rpm
-            desktop/build/compose/binaries/main/appimage/*.AppImage
-            desktop/build/compose/binaries/main/dmg/*.dmg
-          if-no-files-found: error
+          path: desktop/build/checked/
+          if-no-files-found: warn
+
+      - name: Every package passed its try
+        if: ${{ steps.try-macos.outcome == 'failure' || steps.try-windows.outcome == 'failure' || steps.try-linux.outcome == 'failure' }}
+        run: |
+          echo "::error::A package failed its try and stays out of the release; see the desktop-${{ matrix.name }}-try artifact"
+          exit 1
 
   publish:
-    needs: [plan, android, desktop]
-    # With the Android release built (or already published), whatever the desktop builds made.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
+    needs: [plan, android, android-try, desktop]
+    # Whatever was built and passed its try, whatever else failed: each build stands on its own.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the release and attach the files
     steps:
+      # The release notes (the plan checked they're there).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: changelog/
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
@@ -456,17 +535,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.plan.outputs.tag }}
           DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+          ANDROID_TRIED: ${{ needs.android-try.result }}
         run: |
           VERSION="${TAG#v}"
           # A dry run collects as for a new release, whatever's published.
           released() { [ "$DRY_RUN" != true ] && gh release view "$TAG" > /dev/null 2>&1; }
           mkdir -p dist
-          if [ -d artifacts/android ]; then
+          cp "changelog/$VERSION.md" notes.md 2> /dev/null || echo "Notes for $TAG: changelog/$VERSION.md" > notes.md
+          # The APK and the bundle only when the APK passed its try on the emulator.
+          if [ "$ANDROID_TRIED" = success ]; then
             cp "artifacts/android/Estuary-$VERSION.apk" "artifacts/android/Estuary-$VERSION.aab" dist/
-            cp artifacts/android/notes.md notes.md
-          elif ! released; then
-            echo "::error::A new release needs the Android build: run with builds = missing or all"
-            exit 1
+          elif [ -d artifacts/android ]; then
+            echo "::warning::The APK didn't pass its try (android-try): the APK and bundle stay out"
           fi
           shopt -s nullglob
           for cpu in x64 arm64; do
@@ -492,12 +572,17 @@ jobs:
             rm -f published/SHA256SUMS
             cp published/* dist/ 2> /dev/null || true
           fi
+          if [ -z "$(ls dist)" ]; then
+            echo "::warning::Nothing new passed its try: nothing to publish"
+            echo "NOTHING=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
           (cd dist && sha256sum -- * > SHA256SUMS)
           ls -l dist
           cat dist/SHA256SUMS
 
       - name: Publish the release
-        if: ${{ needs.plan.outputs.dry_run != 'true' }}
+        if: ${{ needs.plan.outputs.dry_run != 'true' && env.NOTHING != '1' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
