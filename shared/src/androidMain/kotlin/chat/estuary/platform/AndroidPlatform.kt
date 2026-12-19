@@ -84,8 +84,12 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
             config.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
     }
 
-    init {
-        AndroidContext.app = app
+    /**
+     * Starts following mice and keyboards. Called from [Application.onCreate], not the constructor:
+     * this is made as a field of the application, before Android gives the application its
+     * context, and services or resources asked for then throw (0.8.0 crashed at every start).
+     */
+    fun start() {
         // Mice and keyboards coming and going.
         app.getSystemService(InputManager::class.java)?.registerInputDeviceListener(
             object : InputManager.InputDeviceListener {
@@ -103,6 +107,11 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
             @Deprecated("Deprecated in Java")
             override fun onLowMemory() = Unit
         })
+    }
+
+    init {
+        // Needs no context yet (see [start]).
+        AndroidContext.app = app
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 resumed = WeakReference(activity)

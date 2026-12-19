@@ -213,6 +213,7 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
 
     override fun onCreate() {
         super.onCreate()
+        platform.start()
         chat.estuary.diagnostics.MemoryReport.install(this)
         // A backup being restored goes in place before anything opens the data it replaces.
         chat.estuary.backup.Backup.applyPendingRestore(this)
