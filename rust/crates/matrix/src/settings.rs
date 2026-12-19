@@ -16,6 +16,7 @@ use matrix_sdk::{
                 join_rules::{AllowRule, JoinRule as SdkJoinRule, Restricted},
                 member::MembershipState,
                 power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
+                avatar::RoomAvatarEventContent,
                 server_acl::RoomServerAclEventContent,
             },
         },
@@ -128,6 +129,17 @@ pub(super) async fn details(
         },
         _ => None,
     };
+    // The room's own picture, as opposed to the one the server picks for a direct chat (the
+    // other person's).
+    let has_own_avatar = match room.get_state_event_static::<RoomAvatarEventContent>().await {
+        Ok(Some(raw)) => matches!(
+            raw.deserialize(),
+            Ok(matrix_sdk::deserialized_responses::SyncOrStrippedState::Sync(
+                SyncStateEvent::Original(event),
+            )) if event.content.url.is_some()
+        ),
+        _ => false,
+    };
     Ok(ChatDetails {
         chat: ChatRef {
             account_id: account_id.to_owned(),
@@ -185,6 +197,7 @@ pub(super) async fn details(
         approval_required: None,
         disappearing_seconds: None,
         peer_username: None,
+        has_own_avatar,
     })
 }
 

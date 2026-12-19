@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings › AI assistants -->
+    <string name="settings_section_assistants">AI assistants</string>
+    <string name="mcp_title">MCP server</string>
+    <string name="mcp_row_off">Off. Lets Claude and other AI apps use your chats</string>
+    <string name="mcp_row_on">On, at %1$s</string>
+    <string name="mcp_row_failed">Couldn't start</string>
+
+    <!-- The MCP server screen -->
+    <string name="mcp_intro">AI apps on this computer that speak MCP (Model Context Protocol), like Claude Code and Claude Desktop, can read your chats and, if you allow it, act on them. Only apps you give the token to can connect, and only from this computer.</string>
+    <string name="mcp_enable">Turn on the MCP server</string>
+    <string name="mcp_enable_summary">Runs while Estuary does, in the tray too</string>
+    <string name="mcp_status_running">Listening at %1$s</string>
+    <string name="mcp_status_failed">Couldn't start: %1$s. Try another port under Advanced.</string>
+    <string name="mcp_locked_note">While Estuary is locked, assistants can't use it. Locked chats are never shown to them.</string>
+
+    <string name="mcp_section_token">Token</string>
+    <string name="mcp_token_summary">Apps send it to connect. Keep it private, like a password.</string>
+    <string name="mcp_token_show">Show</string>
+    <string name="mcp_token_hide">Hide</string>
+    <string name="mcp_token_copy">Copy token</string>
+    <string name="mcp_token_new">New token</string>
+    <string name="mcp_token_new_title">Make a new token?</string>
+    <string name="mcp_token_new_text">Apps set up with the current token stop working until you give them the new one.</string>
+    <string name="mcp_token_new_confirm">Make new token</string>
+    <string name="mcp_copied">Copied</string>
+
+    <string name="mcp_section_connect">Connect an app</string>
+    <string name="mcp_connect_claude_code">Claude Code: run this in a terminal.</string>
+    <string name="mcp_connect_claude_desktop">In Claude Desktop’s Settings › Developer › Edit config, add this to claude_desktop_config.json, then restart Claude Desktop.</string>
+    <string name="mcp_connect_claude_desktop_bundle">Claude Desktop: add Estuary as an extension (estuary.mcpb).</string>
+    <string name="mcp_claude_desktop_show">Show the extension file</string>
+    <string name="mcp_claude_desktop_save">Save a copy…</string>
+    <string name="mcp_claude_desktop_saved">Saved</string>
+    <string name="mcp_claude_desktop_hint">In Claude Desktop, open Settings › Desktop app, choose Manage next to Extensions, and drag estuary.mcpb onto that page (or use Advanced settings › Install Extension…). Estuary then starts in the tray whenever Claude needs it. No Extensions in Claude’s settings: your organisation may have turned them off.</string>
+    <string name="mcp_connect_cowork">Cowork and Claude Code: add Estuary as a plugin (estuary-plugin.zip).</string>
+    <string name="mcp_cowork_show">Show the plugin file</string>
+    <string name="mcp_cowork_hint">In Claude (on claude.ai or in the desktop app), open your plugins, choose Add › Upload plugin, and pick estuary-plugin.zip. It runs Estuary on this computer in Cowork and Claude Code; chats use the extension above. It holds no token, but says where Estuary is installed here.</string>
+    <string name="mcp_cowork_missing">The plugin runs the installed Estuary: it needs Estuary installed, not this run.</string>
+    <string name="mcp_claude_desktop_manual">Set up Claude Desktop by hand instead</string>
+    <string name="mcp_claude_desktop_manual_hide">Hide the manual setup</string>
+    <string name="mcp_connect_web">Claude on the web and on phones can’t use Estuary: they reach only servers on the internet, and Estuary’s stays on this computer.</string>
+    <string name="mcp_connect_other">Other apps: Streamable HTTP at %1$s, with the header “Authorization: Bearer” and the token.</string>
+    <string name="mcp_copy">Copy</string>
+
+    <string name="mcp_section_advanced">Advanced</string>
+    <string name="mcp_permissions">What assistants may do</string>
+    <string name="mcp_permissions_note">Apps see changes when they reconnect.</string>
+    <string name="mcp_perm_read_chats">See chats</string>
+    <string name="mcp_perm_read_chats_summary">Your accounts, the chat list with unread counts and latest messages, a chat's details and members</string>
+    <string name="mcp_perm_read_messages">Read messages</string>
+    <string name="mcp_perm_read_messages_summary">The messages in chats, and searching them</string>
+    <string name="mcp_perm_read_people">Find people</string>
+    <string name="mcp_perm_read_people_summary">Search your accounts' contacts</string>
+    <string name="mcp_perm_send_messages">Send messages</string>
+    <string name="mcp_perm_send_messages_summary">Messages and replies, in your name</string>
+    <string name="mcp_perm_react">React</string>
+    <string name="mcp_perm_react_summary">Add and remove reactions</string>
+    <string name="mcp_perm_mark_read">Mark chats read</string>
+    <string name="mcp_perm_mark_read_summary">Sends read receipts if you have them on</string>
+    <string name="mcp_perm_manage_chats">Organise chats</string>
+    <string name="mcp_perm_manage_chats_summary">Mute, favourite, archive, mark unread</string>
+    <string name="mcp_perm_edit_messages">Edit and delete messages</string>
+    <string name="mcp_perm_edit_messages_summary">Only your own messages</string>
+    <string name="mcp_confirm_sends">Ask me first</string>
+    <string name="mcp_confirm_sends_summary">Every message an assistant sends, edits or deletes waits for your OK</string>
+    <string name="mcp_accounts">Accounts assistants see</string>
+    <string name="mcp_accounts_all">All accounts</string>
+    <string name="mcp_accounts_some">%1$d of %2$d accounts</string>
+    <string name="mcp_port">Port</string>
+    <string name="mcp_port_summary">%1$d, on this computer only</string>
+    <string name="mcp_port_hint">A number from 1024 to 65535</string>
+    <string name="mcp_port_save">Save</string>
+
+    <string name="mcp_section_activity">Recent activity</string>
+    <string name="mcp_activity_empty">Nothing yet. What assistants do shows here until Estuary quits; it isn't stored.</string>
+    <string name="mcp_activity_denied">refused</string>
+    <string name="mcp_activity_failed">failed</string>
+    <string name="mcp_client_unknown">An assistant</string>
+
+    <!-- The approval window -->
+    <string name="mcp_approval_send">%1$s wants to send a message to %2$s</string>
+    <string name="mcp_approval_edit">%1$s wants to edit your message in %2$s</string>
+    <string name="mcp_approval_delete">%1$s wants to delete your message in %2$s</string>
+    <string name="mcp_approval_new_text">New text:</string>
+    <string name="mcp_approval_allow">Allow</string>
+    <string name="mcp_approval_deny">Don't allow</string>
+</resources>

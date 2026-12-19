@@ -50,7 +50,8 @@ val cargoHostReleaseBuild = tasks.register<CargoHostBuildTask>("cargoHostRelease
     sources.from(rustSources)
     cargoExecutable.set(rustCargo)
     cargoPackage.set("estuary-core")
-    cargoProfile.set("release")
+    // The release build without debug info (rust/Cargo.toml › profile.desktop-release).
+    cargoProfile.set("desktop-release")
     locked.set(true)
     libraryFileName.set(hostLibrary)
     outputDir.set(layout.buildDirectory.dir("rust/host-release"))

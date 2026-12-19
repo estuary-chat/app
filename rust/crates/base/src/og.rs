@@ -68,7 +68,18 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Option<PagePreview> {
     {
         return None;
     }
-    let body = response.bytes().await.ok()?;
+    // Read only as far as is used: a page without a Content-Length (chunked) could otherwise be
+    // read whole, however big. The rest isn't downloaded.
+    let mut response = response;
+    let mut body = Vec::new();
+    while body.len() < MAX_BYTES {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(_) if !body.is_empty() => break,
+            Err(_) => return None,
+        }
+    }
     parse(
         url,
         &String::from_utf8_lossy(&body[..body.len().min(MAX_BYTES)]),

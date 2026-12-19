@@ -148,10 +148,11 @@ abstract class MsixTask @Inject constructor(
             |<Package
             |  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
             |  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+            |  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
             |  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
             |  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
             |  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-            |  IgnorableNamespaces="uap desktop desktop6 rescap">
+            |  IgnorableNamespaces="uap uap3 desktop desktop6 rescap">
             |  <Identity Name="${xml(identityName.get())}" Publisher="${xml(publisher.get())}" Version="$msixVersion" ProcessorArchitecture="${arch.get()}" />
             |  <Properties>
             |    <DisplayName>${xml(name)}</DisplayName>
@@ -175,6 +176,13 @@ abstract class MsixTask @Inject constructor(
             |        <desktop:Extension Category="windows.startupTask" Executable="$STARTUP_LAUNCHER.exe" EntryPoint="Windows.FullTrustApplication">
             |          <desktop:StartupTask TaskId="$STARTUP_LAUNCHER" Enabled="false" DisplayName="${xml(name)}" />
             |        </desktop:Extension>
+            |        <!-- `$EXECUTION_ALIAS --mcp` for MCP clients that start their servers themselves (Claude
+            |             Desktop): a packaged app's own path can't be run by other apps. -->
+            |        <uap3:Extension Category="windows.appExecutionAlias" Executable="${xml(name)}.exe" EntryPoint="Windows.FullTrustApplication">
+            |          <uap3:AppExecutionAlias>
+            |            <desktop:ExecutionAlias Alias="$EXECUTION_ALIAS" />
+            |          </uap3:AppExecutionAlias>
+            |        </uap3:Extension>
             |      </Extensions>
             |    </Application>
             |  </Applications>
@@ -197,6 +205,9 @@ abstract class MsixTask @Inject constructor(
     companion object {
         /** The launcher (and the startup task) that starts Estuary in the tray. */
         const val STARTUP_LAUNCHER = "EstuaryAtLogin"
+
+        /** The command (in the user's PATH) that runs the packaged app from anywhere. */
+        const val EXECUTION_ALIAS = "estuary.exe"
 
         /** Windows' "unsigned" publisher OID: what `Add-AppxPackage -AllowUnsigned` accepts. */
         const val UNSIGNED_PUBLISHER = "CN=Estuary, OID.2.25.311729368913984317654407730594956997722=1"

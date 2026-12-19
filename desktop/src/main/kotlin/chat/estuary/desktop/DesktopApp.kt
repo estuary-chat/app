@@ -56,7 +56,7 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
     // With a keyboard always there, Enter sends (Shift+Enter: a new line), as desktop chat apps do.
     // The stores have Android's names: a backup's settings carry over either way.
     // Before the core: it starts straight away and reads them.
-    override val prefs = AppPrefsStore(store("app_prefs"), AppPrefs(enterSends = true))
+    override val prefs = AppPrefsStore(store("app_prefs"), AppPrefs(), enterSendsWasOff = chat.estuary.prefs.EnterSends.Never)
     override val core: CoreRuntime = desktopCore(appScope) { prefs.prefs }
     override val appearance = AppearanceStore(store("appearance"))
     override val platform = DesktopPlatform(appScope, DesktopPaths.dataDir, DesktopPaths.cacheDir)
@@ -132,11 +132,18 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
         notifications.toast(getString(Res.string.call_missed), call.callerName ?: call.chatName)
     }
 
+    /**
+     * Off until the user turns it on (Settings › MCP server). After everything it uses (the app
+     * version, the app lock, the core): properties are set in order.
+     */
+    override val mcp = DesktopMcpHost(this)
+
     init {
         messageNotifier.start(appScope)
         ringer.start()
         scheduled.rearm()
         appScope.launch { scheduled.sendDue() }
+        mcp.start()
     }
 
     override fun preferences(name: String): KeyValueStore = store(name)

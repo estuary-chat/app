@@ -47,11 +47,20 @@ fun rememberSlashActions(
     onProfile: (String) -> Unit,
     /** The user left the chat (or signed out): close it. */
     onLeft: () -> Unit,
+    /** `/attach`: the file picker. */
+    onAttach: () -> Unit = {},
+    /** `/search`: this chat's search. */
+    onSearch: () -> Unit = {},
+    /** `/call`, `/video`: a call (video or not); false where there are none. */
+    onCall: (video: Boolean) -> Boolean = { false },
 ): suspend (SlashAction) -> Boolean {
     val app = LocalApp.current
     val whatsApp = chat.network == NetworkKind.WHATS_APP
     val currentReplyTo by rememberUpdatedState(replyTo)
     val currentOnLeft by rememberUpdatedState(onLeft)
+    val currentOnAttach by rememberUpdatedState(onAttach)
+    val currentOnSearch by rememberUpdatedState(onSearch)
+    val currentOnCall by rememberUpdatedState(onCall)
     var confirming by remember { mutableStateOf<SlashAction?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -180,7 +189,8 @@ fun rememberSlashActions(
                         core.createRoom(chat.accountId, NewRoom(name = action.name, encrypted = action.encrypted)),
                     )
                     is SlashAction.React -> {
-                        val target = currentReplyTo
+                        // The message highlighted with ↑, else the one replied to.
+                        val target = viewModel.targetEvent() ?: currentReplyTo
                         if (target == null) {
                             viewModel.notice(Res.string.command_react_no_target.with())
                             return@run false
@@ -213,6 +223,21 @@ fun rememberSlashActions(
                     SlashAction.ClearCache, SlashAction.Logout -> confirming = action
                     // Shown by the composer.
                     SlashAction.Help -> Unit
+                    SlashAction.Attach -> currentOnAttach()
+                    SlashAction.SearchChat -> currentOnSearch()
+                    is SlashAction.Mute -> {
+                        core.setMuted(chat, action.muted)
+                        done()
+                    }
+                    // Closed too: open, it would count as read again at once.
+                    SlashAction.MarkUnread -> {
+                        core.setMarkedUnread(chat, true)
+                        currentOnLeft()
+                    }
+                    is SlashAction.Call -> if (!currentOnCall(action.video)) {
+                        viewModel.notice(Res.string.command_no_calls.with())
+                        return@run false
+                    }
                 }
                 true
             } catch (e: CoreException) {

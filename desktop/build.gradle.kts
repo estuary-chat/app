@@ -43,6 +43,8 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(libs.cmp.material3)
     implementation(libs.kotlinx.coroutines.swing)
+    // The MCP bridge (`--mcp`) reads its messages; already in the app through :shared.
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.jna.platform)
     // Video: a test library leaks into its runtime dependencies.
     implementation(libs.composemediaplayer) {
@@ -108,6 +110,18 @@ compose.desktop {
         // JNA loads the Rust core with System.load, which Java 24+ calls a restricted method.
         jvmArgs += "--enable-native-access=ALL-UNNAMED"
         jvmArgs += "-Destuary.appVersion=$appVersion"
+        // Memory, for an app that stays in the tray all day (the bundled runtime is JDK 25):
+        // object headers of 8 bytes instead of 12 or 16 (a tenth or more of the heap); while idle
+        // the collector runs every minute, giving back memory it no longer needs, and keeps less
+        // spare; repeated strings (names, ids) are stored once; no performance-counter file.
+        jvmArgs += listOf(
+            "-XX:+UseCompactObjectHeaders",
+            "-XX:G1PeriodicGCInterval=60000",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=30",
+            "-XX:+UseStringDeduplication",
+            "-XX:-UsePerfData",
+        )
 
         nativeDistributions {
             // No DMG here: CI (release.yml, macos.yml) signs the app from createDistributable ad hoc

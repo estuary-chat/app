@@ -7,7 +7,8 @@ import chat.estuary.platform.toast
 import chat.estuary.app.LocalApp
 import chat.estuary.resources.*
 import chat.estuary.ui.common.AppPopup
-import chat.estuary.ui.common.FilterButton
+import chat.estuary.ui.common.UnreadFilterButton
+import chat.estuary.ui.common.arrowKeysMoveFocus
 import chat.estuary.ui.status.StatusStrip
 import chat.estuary.ui.status.rememberStatuses
 import kotlinx.coroutines.flow.flowOf
@@ -22,6 +23,7 @@ import chat.estuary.privacy.LockChatOption
 import chat.estuary.privacy.LockedChatsRow
 import chat.estuary.privacy.rememberChatLockAuth
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import chat.estuary.ui.common.chatNameStyle
 import kotlinx.coroutines.launch
@@ -176,11 +178,12 @@ fun ChatsTab(
         } else {
             flowOf(emptySet())
         }
-    }.collectAsState(initial = emptySet())
-    // Who's typing in each chat, shown instead of its latest message.
+    }.collectAsStateWithLifecycle(initialValue = emptySet())
+    // Who's typing in each chat, shown instead of its latest message. Both followed only while
+    // the inbox is on screen (not with the app in the background).
     val typing by remember {
         flow { emitAll(app.core.get().chatTypingFlow()) }.catch { emit(emptyMap()) }
-    }.collectAsState(initial = emptyMap())
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     var optionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     var groupOptionsFor by remember { mutableStateOf<SpaceGroup?>(null) }
@@ -338,7 +341,8 @@ fun ChatsTab(
                             top = 4.dp,
                             bottom = padding.calculateBottomPadding() + bottomClearance,
                         ),
-                        modifier = Modifier.fillMaxSize(),
+                        // ↑ and ↓ go from chat to chat (Enter opens one, Shift+F10 its options).
+                        modifier = Modifier.fillMaxSize().arrowKeysMoveFocus(),
                     ) {
                         // WhatsApp status updates on top (Preferences â€º WhatsApp Status), in the
                         // full list (or one WhatsApp account's).
@@ -532,9 +536,10 @@ private fun FilterRow(
 }
 
 /**
- * The desktop's chat filters: a [FilterButton] at the right of the title bar (marked while any
- * are on) instead of the chip row. Filters tick on and off and the menu stays open for more; a
- * list or "All chats" closes it.
+ * The desktop's chat filters: an [UnreadFilterButton] at the right of the title bar instead of
+ * the chip row. Its filter shows unread chats at a click; its arrow opens the menu (marked while
+ * other filters are on), where filters tick on and off and the menu stays open for more; a list
+ * or "All chats" closes it.
  */
 @Composable
 private fun FilterMenu(
@@ -558,8 +563,19 @@ private fun FilterMenu(
         selected.forEach { add(filterLabel(it)) }
     }
     val allChats = stringResource(Res.string.filter_all_chats)
+    val unread = ChatFilter.Unread in selected
+    val unreadLabel = filterLabel(ChatFilter.Unread)
     Box(modifier) {
-        FilterButton(active = shown, onClick = { open = true })
+        // Unread at a click; the rest in the menu. With a filter on that can't go with Unread
+        // (Invites), the menu opens instead.
+        UnreadFilterButton(
+            unread = unread,
+            others = shown.filterNot { unread && it == unreadLabel },
+            onUnread = {
+                if (unread || selected.none { it.excludes(ChatFilter.Unread) }) onToggle(ChatFilter.Unread) else open = true
+            },
+            onMenu = { open = true },
+        )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             val tick: @Composable (Boolean) -> Unit = { on ->
                 if (on) Icon(Icons.Default.Check, null) else Spacer(Modifier.size(24.dp))

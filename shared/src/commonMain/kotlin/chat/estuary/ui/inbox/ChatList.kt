@@ -95,6 +95,7 @@ fun ChatRow(
     val compact = appearance.density == ListDensity.Compact
     val background = if (selected) colors.secondaryContainer else colors.surface
     val desktop = if (androidx.compose.ui.platform.LocalInspectionMode.current) false else LocalApp.current.platform.mouseAndKeyboard
+    val touch = if (androidx.compose.ui.platform.LocalInspectionMode.current) true else LocalApp.current.platform.touch
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -113,7 +114,7 @@ fun ChatRow(
         val avatarTap = if (onAvatarClick != null) {
             Modifier.combinedClickable(
                 onClickLabel = stringResource(Res.string.ci_title),
-                onLongClick = if (desktop) null else onLongClick,
+                onLongClick = if (!touch) null else onLongClick,
                 onClick = onAvatarClick,
             )
         } else {
@@ -217,11 +218,11 @@ fun ChatRow(
     }
 }
 
-/** Opens a focused chat row's context menu with Shift+F10. */
+/** Opens a focused chat row's context menu with Shift+F10 or the Menu key. */
 internal fun Modifier.rowOptionsShortcut(action: (() -> Unit)?): Modifier {
     if (action == null) return this
     return onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown && event.key == Key.F10 && event.isShiftPressed) {
+        if (event.type == KeyEventType.KeyDown && (event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed))) {
             action()
             true
         } else {

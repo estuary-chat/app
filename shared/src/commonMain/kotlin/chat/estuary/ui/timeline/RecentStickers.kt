@@ -119,6 +119,7 @@ fun RecentStickerGrid(
     var shown by remember(accountId) { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<InstalledPack?>(null) }
     val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val touch = LocalApp.current.platform.touch
     var packOptions by remember { mutableStateOf<String?>(null) }
     var addingLink by remember { mutableStateOf(false) }
     val pack = mine.firstOrNull { it.id == shown }
@@ -141,7 +142,7 @@ fun RecentStickerGrid(
                                 selected = pack?.id == p.id,
                                 label = p.name,
                                 onClick = { shown = p.id },
-                                onLongClick = if (desktop) null else ({ removing = p }),
+                                onLongClick = if (!touch) null else ({ removing = p }),
                                 onSecondaryClick = { if (desktop) packOptions = p.id else removing = p },
                             ) {
                                 (p.tray ?: p.stickers.firstOrNull())?.let { PackSticker(it, Modifier.fillMaxSize()) }
@@ -310,7 +311,7 @@ private fun RecentGrid(accountId: String, onSend: SendRecentSticker, onMake: ((S
                         .onSecondaryClick(if (platform.mouseAndKeyboard) toggleFavourite else null)
                         .combinedClickable(
                             onClick = { onSend(sticker) },
-                            onLongClick = if (platform.mouseAndKeyboard) null else toggleFavourite,
+                            onLongClick = if (platform.touch) toggleFavourite else null,
                         ),
                 ) {
                     val file = handle?.path

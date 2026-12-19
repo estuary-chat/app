@@ -1,5 +1,12 @@
 package chat.estuary.platform
 
+import android.content.ComponentCallbacks
+import android.content.res.Configuration
+import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
+import android.view.InputDevice
+import androidx.compose.runtime.mutableStateOf
 import chat.estuary.resources.event_no_app
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,8 +54,55 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
     /** The activity in front, else the application (activities started from it need a new task). */
     val foreground: Context get() = resumed.get() ?: app
 
+    // What's connected now, as snapshot state: screens read it in composition and follow it.
+    private val pointer = mutableStateOf(false)
+    private val keyboard = mutableStateOf(false)
+
+    /**
+     * A mouse or touchpad (DeX, Smart Connect, desktop windowing on a monitor; injected ones count,
+     * as Smart Connect's from a PC are): the desktop's UI.
+     */
+    override val mouseAndKeyboard: Boolean get() = pointer.value
+
+    /** A hardware keyboard, as the system sees it (its configuration's keyboard, not hidden). */
+    override val hardwareKeyboard: Boolean get() = keyboard.value
+
+    override val touch: Boolean get() = true
+
+    private fun findPointer() {
+        pointer.value = InputDevice.getDeviceIds().any { id ->
+            val device = InputDevice.getDevice(id) ?: return@any false
+            // Not a pen or a touch screen that also reports itself as a mouse.
+            val pointing = device.supportsSource(InputDevice.SOURCE_MOUSE) || device.supportsSource(InputDevice.SOURCE_TOUCHPAD) ||
+                device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+            pointing && !device.supportsSource(InputDevice.SOURCE_STYLUS) && !device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)
+        }
+    }
+
+    private fun readKeyboard(config: Configuration) {
+        keyboard.value = config.keyboard == Configuration.KEYBOARD_QWERTY &&
+            config.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+    }
+
     init {
         AndroidContext.app = app
+        // Mice and keyboards coming and going.
+        app.getSystemService(InputManager::class.java)?.registerInputDeviceListener(
+            object : InputManager.InputDeviceListener {
+                override fun onInputDeviceAdded(deviceId: Int) = findPointer()
+                override fun onInputDeviceRemoved(deviceId: Int) = findPointer()
+                override fun onInputDeviceChanged(deviceId: Int) = findPointer()
+            },
+            Handler(Looper.getMainLooper()),
+        )
+        findPointer()
+        readKeyboard(app.resources.configuration)
+        app.registerComponentCallbacks(object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) = readKeyboard(newConfig)
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() = Unit
+        })
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 resumed = WeakReference(activity)
@@ -83,6 +137,24 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
     override fun clipboardText(): String? =
         app.getSystemService(ClipboardManager::class.java)?.primaryClip
             ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+
+    /**
+     * A picture or file copied (DeX's file manager, a screenshot), for Ctrl+V with a hardware
+     * keyboard to send it. Only the clip's description is read here: no "pasted" notice yet.
+     */
+    override fun clipboardHasFiles(): Boolean {
+        val description = app.getSystemService(ClipboardManager::class.java)?.primaryClipDescription ?: return false
+        return (0 until description.mimeTypeCount).any { i ->
+            val type = description.getMimeType(i)
+            !type.startsWith("text/") && type != ClipDescription.MIMETYPE_TEXT_INTENT
+        }
+    }
+
+    /** The copied files' `content:` URIs (the system lets the app that pastes read them). */
+    override suspend fun clipboardFiles(): List<String> {
+        val clip = app.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return emptyList()
+        return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri?.toString() }
+    }
 
     override fun shareText(text: String) {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)

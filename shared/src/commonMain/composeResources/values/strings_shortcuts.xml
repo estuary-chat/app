@@ -10,9 +10,16 @@
     <string name="shortcuts_next_unread">Previous or next unread chat</string>
     <string name="shortcuts_results">In search: move through the results, open one</string>
     <string name="shortcuts_send">Send (Shift+Enter: new line)</string>
-    <string name="shortcuts_edit_last">In an empty message box: edit your last message</string>
-    <string name="shortcuts_escape">Cancel a reply or an edit; go back</string>
+    <string name="shortcuts_walk">Choose a message above (at the start of your text, ↑ again); what you send replies to it</string>
+    <string name="shortcuts_walk_menu">With nothing typed: the chosen message’s actions (↑ ↓ to choose, Enter to do it; above them the reactions, ← →)</string>
+    <string name="shortcuts_walk_commands">Act on the chosen message (/help lists every command)</string>
+    <string name="shortcuts_page">Scroll the messages</string>
+    <string name="shortcuts_escape">Cancel the chosen message, a reply or an edit; go back</string>
+    <string name="shortcuts_regions">Between the side bar, the chat list and the chat</string>
+    <string name="shortcuts_viewer">Pictures: previous or next, zoom in or out, whole</string>
+    <string name="shortcuts_section_anywhere">Anywhere</string>
+    <string name="shortcuts_section_chat">In the message box</string>
     <string name="shortcuts_paste">Paste files or a picture to send</string>
-    <string name="shortcuts_row_options">A focused chat's options</string>
+    <string name="shortcuts_row_options">A focused chat's or chosen message's options</string>
     <string name="shortcuts_list">This list</string>
 </resources>

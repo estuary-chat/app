@@ -15,6 +15,8 @@ import chat.estuary.core.Account
 import chat.estuary.core.CoreState
 import chat.estuary.prefs.AccountLook
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
@@ -41,9 +43,9 @@ val ACCOUNT_COLORS = listOf(
 @Immutable
 data class AccountLookInfo(val label: String, val color: Color, val colorIndex: Int, val distinguish: Boolean, val hasOwnLabel: Boolean)
 
-/** The [AccountLookInfo] of each account, by account id. */
+/** The [AccountLookInfo] of each account, by account id. Equal when the looks are. */
 @Immutable
-class AccountLooks(private val byId: Map<String, AccountLookInfo>) {
+data class AccountLooks(private val byId: Map<String, AccountLookInfo>) {
     /** The account's look, whether or not it needs telling apart. */
     fun of(accountId: String?): AccountLookInfo? = accountId?.let(byId::get)
 
@@ -92,12 +94,17 @@ fun AppServices.currentAccountLooks(): AccountLooks =
 fun ProvideAccountLooks(content: @Composable () -> Unit) {
     // Previews have no app: no accounts.
     val app = if (LocalInspectionMode.current) null else LocalApp.current
-    val accounts by remember(app) {
-        app?.core?.state?.map { (it as? CoreState.Running)?.accounts.orEmpty() } ?: MutableStateFlow(emptyList<Account>())
-    }.collectAsState(emptyList<Account>())
-    val chosen by remember(app) {
-        app?.prefs?.prefs?.map { it.accountLooks } ?: MutableStateFlow(emptyMap<String, AccountLook>())
-    }.collectAsState(emptyMap<String, AccountLook>())
-    val looks = remember(accounts, chosen) { accountLooks(accounts, chosen) }
+    // A new value of this (static) local recomposes everything under it, the whole app: so a new
+    // one only when the looks change, not each time an account's connection does (often).
+    val looks by remember(app) {
+        if (app == null) {
+            MutableStateFlow(AccountLooks(emptyMap()))
+        } else {
+            combine(
+                app.core.state.map { (it as? CoreState.Running)?.accounts.orEmpty() },
+                app.prefs.prefs.map { it.accountLooks },
+            ) { accounts, chosen -> accountLooks(accounts, chosen) }.distinctUntilChanged()
+        }
+    }.collectAsState(AccountLooks(emptyMap()))
     CompositionLocalProvider(LocalAccountLooks provides looks, content = content)
 }

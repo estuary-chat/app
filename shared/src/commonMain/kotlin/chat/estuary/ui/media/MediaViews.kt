@@ -7,6 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.onVisibilityChanged
 import chat.estuary.app.LocalApp
 
 /** WhatsApp's animated (Lottie) stickers' MIME type. */
@@ -71,10 +77,19 @@ fun InlinePlayer(
 fun VideoPlayer(path: String, loop: Boolean = false, onControls: (Boolean) -> Unit = {}, modifier: Modifier = Modifier) =
     LocalApp.current.mediaViews.Player(path, loop, onControls, modifier)
 
-/** A Lottie sticker (WhatsApp's animated ones) playing, or [fallback] where it can't. */
+/**
+ * A Lottie sticker (WhatsApp's animated ones) playing, or [fallback] where it can't. It plays only
+ * while (at least a quarter) on screen: each one playing redraws at the screen's full rate, and the
+ * timeline composes messages a screen ahead, so unseen ones would play too. Off screen, [fallback]
+ * (its still picture). [modifier] sizes it; [fallback] should fill it.
+ */
 @Composable
-fun LottieSticker(path: String, modifier: Modifier = Modifier, fallback: @Composable () -> Unit) =
-    LocalApp.current.mediaViews.Lottie(path, modifier, fallback)
+fun LottieSticker(path: String, modifier: Modifier = Modifier, fallback: @Composable () -> Unit) {
+    var onScreen by remember(path) { mutableStateOf(false) }
+    Box(modifier.onVisibilityChanged(minFractionVisible = 0.25f) { onScreen = it }, contentAlignment = Alignment.Center) {
+        if (onScreen) LocalApp.current.mediaViews.Lottie(path, Modifier.fillMaxSize(), fallback) else fallback()
+    }
+}
 
 /** The first page of the downloaded PDF at [path], top part, cropped to [modifier]'s size. */
 @Composable

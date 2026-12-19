@@ -107,6 +107,12 @@ data class TimelineUiState(
     val latest: TimelineEvent? = null,
     /** The message the composer replies to. */
     val replyTo: TimelineEvent? = null,
+    /**
+     * The message the keyboard's ↑ and ↓ are on from the composer (its row's [TimelineRow.key]),
+     * shown highlighted; it's also [replyTo] when it can be replied to, and the message commands
+     * (`/edit`, `/react`, …) act on it.
+     */
+    val keyboardTarget: String? = null,
     /** The user's message being edited in the composer. */
     val editing: TimelineEvent? = null,
     /** Messages selected (event ids) for copying, forwarding or deleting several at once. */
@@ -372,7 +378,7 @@ class TimelineViewModel(
     }
 
     fun setPrivateReply(reply: PrivateReply?) {
-        _state.update { it.copy(privateReply = reply, replyTo = null, editing = null) }
+        _state.update { it.copy(privateReply = reply, replyTo = null, editing = null, keyboardTarget = null) }
     }
 
     fun send(message: ComposedMessage) {
@@ -403,7 +409,7 @@ class TimelineViewModel(
         }
         val replyTo = _state.value.replyTo?.eventId
         val editing = editingEvent?.eventId
-        _state.update { it.copy(replyTo = null, editing = null) }
+        _state.update { it.copy(replyTo = null, editing = null, keyboardTarget = null) }
         stopTyping()
         viewModelScope.launch {
             try {
@@ -427,7 +433,7 @@ class TimelineViewModel(
     suspend fun sendCute(event: CuteEvent) = opened.await().sendCuteEvent(event)
 
     fun startReply(event: TimelineEvent) {
-        if (event.canReply && event.eventId != null) _state.update { it.copy(replyTo = event, editing = null) }
+        if (event.canReply && event.eventId != null) _state.update { it.copy(replyTo = event, editing = null, keyboardTarget = null) }
     }
 
     fun retry(event: TimelineEvent) = local(event) { id -> retrySend(id) }
@@ -544,17 +550,18 @@ class TimelineViewModel(
     }
 
     fun startEdit(event: TimelineEvent) {
-        if (event.canEdit && event.eventId != null) _state.update { it.copy(editing = event, replyTo = null) }
+        if (event.canEdit && event.eventId != null) _state.update { it.copy(editing = event, replyTo = null, keyboardTarget = null) }
     }
 
     fun cancelEdit() = _state.update { it.copy(editing = null) }
 
-    /** Edits the user's newest message that can still be edited (↑ in an empty composer); false if none. */
+    /** The user's newest message whose text can still be changed (what `/edit` changes with none chosen). */
+    fun lastOwnEditable(): TimelineEvent? = _state.value.rows.orEmpty().asReversed()
+        .firstNotNullOfOrNull { row -> (row as? TimelineRow.Bubble)?.event?.takeIf { it.isOwn && it.editable() } }
+
+    /** Edits the user's newest message that can still be edited (`/edit` with none chosen); false if none. */
     fun editLastOwn(): Boolean {
-        val last = _state.value.rows.orEmpty().asReversed()
-            .firstNotNullOfOrNull { row -> (row as? TimelineRow.Bubble)?.event?.takeIf { it.isOwn && it.canEdit && it.eventId != null } }
-            ?: return false
-        startEdit(last)
+        startEdit(lastOwnEditable() ?: return false)
         return true
     }
 
@@ -667,7 +674,47 @@ class TimelineViewModel(
         }
     }
 
-    fun cancelReply() = _state.update { it.copy(replyTo = null) }
+    fun cancelReply() = _state.update { it.copy(replyTo = null, keyboardTarget = null) }
+
+    /**
+     * Moves the keyboard's highlight [step] messages (-1: older, 1: newer) from the one it's on,
+     * or from below the newest when it's on none; past the newest it goes. A message that can be
+     * replied to becomes the reply too. Near the oldest loaded, older ones are loaded. False if
+     * nothing changed (no messages, or ↓ with none highlighted).
+     */
+    fun moveTarget(step: Int): Boolean {
+        val current = _state.value
+        val stops = targetStops(current.rows ?: return false)
+        if (stops.isEmpty()) return false
+        val at = stops.indexOfFirst { it.key == current.keyboardTarget }
+        val next = targetStep(stops.size, at, step) ?: return false
+        if (next > stops.lastIndex) {
+            clearTarget()
+            return true
+        }
+        val row = stops[next]
+        val event = targetEvent(row) ?: return false
+        _state.update {
+            it.copy(
+                keyboardTarget = row.key,
+                replyTo = event.takeIf { e -> e.canReply && e.eventId != null },
+                editing = null,
+                privateReply = null,
+            )
+        }
+        if (next < TARGET_LOAD_AHEAD) loadOlder()
+        return true
+    }
+
+    /** No message highlighted (and the reply it made goes too). */
+    fun clearTarget() = _state.update { it.copy(keyboardTarget = null, replyTo = if (it.keyboardTarget != null) null else it.replyTo) }
+
+    /** The highlighted message, if it's still there. */
+    fun targetEvent(): TimelineEvent? {
+        val current = _state.value
+        val key = current.keyboardTarget ?: return null
+        return current.rows?.firstOrNull { it.key == key }?.let(::targetEvent)
+    }
 
     /**
      * What a file sent now replies to: the reply being written (a message here), else the private
@@ -677,7 +724,7 @@ class TimelineViewModel(
         val current = _state.value
         val target = current.replyTo?.eventId?.let { ReplyTarget(it) }
             ?: current.privateReply?.let { reply -> reply.event.eventId?.let { ReplyTarget(it, reply.fromChat.id) } }
-        _state.update { it.copy(replyTo = null, privateReply = null) }
+        _state.update { it.copy(replyTo = null, privateReply = null, keyboardTarget = null) }
         return target
     }
 
@@ -772,3 +819,29 @@ fun toRows(items: List<TimelineItem>, isDirect: Boolean): List<TimelineRow> {
     }
     return rows
 }
+
+/**
+ * Where the keyboard's highlight goes among [count] messages (oldest first) from [at] (-1: none)
+ * by [step]: an index; [count] (past the newest), meaning none; `null` when it doesn't move (no
+ * messages, or ↓ with none highlighted). It stays on the oldest loaded rather than going past it.
+ */
+internal fun targetStep(count: Int, at: Int, step: Int): Int? = when {
+    count == 0 -> null
+    at >= 0 -> (at + step).coerceIn(0, count)
+    step < 0 -> count - 1
+    else -> null
+}
+
+/** The rows the keyboard's highlight stops at: messages (a gallery is one), oldest first. */
+internal fun targetStops(rows: List<TimelineRow>): List<TimelineRow> =
+    rows.filter { it is TimelineRow.Bubble || it is TimelineRow.Gallery }
+
+/** The message a highlighted row stands for: a gallery's newest photo. */
+internal fun targetEvent(row: TimelineRow): TimelineEvent? = when (row) {
+    is TimelineRow.Bubble -> row.event
+    is TimelineRow.Gallery -> row.events.lastOrNull()
+    else -> null
+}
+
+/** Older messages are loaded once the highlight is this close to the oldest loaded. */
+private const val TARGET_LOAD_AHEAD = 5

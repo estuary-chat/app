@@ -12,7 +12,7 @@ over a Rust core, which does the networking and storage.
 
 ## Status
 
-Version 0.7.2 (version code 17), package `chat.estuary`, for arm64 phones with Android 12 or
+Version 0.8.0 (version code 18), package `chat.estuary`, for arm64 phones with Android 12 or
 later. The release notes of each version since 0.3.0 are in [changelog/](changelog/).
 
 - Matrix accounts need a homeserver with native sliding sync (MSC4186), which current Synapse and
@@ -42,6 +42,12 @@ The rest is under [Known limitations](decisions.md#known-limitations).
   developers: no analytics, no ads, no tracking, no update checks.
 - **Backup file:** your accounts, chats and settings in one file locked with a passphrase, to move
   to a new phone.
+- **Keyboard and desktop modes:** on the computer, choose messages with ↑ and act on them with
+  commands (/react, /edit, /attach…); on Samsung DeX and other Android desktop modes, Estuary
+  switches to its computer layout when a mouse is connected.
+- **AI assistants (desktop):** an optional MCP server, off by default, so Claude Code, Claude
+  Desktop and other MCP apps on the same computer can read your chats and, if you allow it, send
+  messages for you (each send waits for your OK unless you turn that off).
 
 ## Getting it
 

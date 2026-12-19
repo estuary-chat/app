@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.toSize
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -68,10 +69,15 @@ fun ZoomableImage(
     onTap: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
     onDismissProgress: (Float) -> Unit = {},
+    /** Zooms asked for with keys (+, −: the factor; 0: back to the whole picture), while [active]. */
+    keyZoom: Flow<Float>? = null,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val state = remember(scope, density) { ZoomState(scope, density) }
+    if (keyZoom != null && active) {
+        LaunchedEffect(state, keyZoom) { keyZoom.collect { factor -> if (factor == 0f) state.zoomOut() else state.zoomBy(factor) } }
+    }
     val tap by rememberUpdatedState(onTap)
     val dismiss by rememberUpdatedState(onDismiss)
     SideEffect { state.onDismissProgress = onDismissProgress }
@@ -268,6 +274,16 @@ class ZoomState(private val scope: CoroutineScope, density: Density) {
         val target = clamped(x, y, DOUBLE_TAP_ZOOM)
         animateTo(DOUBLE_TAP_ZOOM, target.x, target.y)
     }
+
+    /** A key's zoom: by [factor] about what's in the middle, within the limits. */
+    fun zoomBy(factor: Float) {
+        val target = (scale * factor).coerceIn(1f, MAX_ZOOM)
+        val at = clamped(offsetX * (target / scale), offsetY * (target / scale), target)
+        animateTo(target, at.x, at.y)
+    }
+
+    /** Back to the whole picture. */
+    fun zoomOut() = animateTo(1f, 0f, 0f)
 
     /** Drags the (unzoomed) picture up or down by [dy], towards closing the viewer. */
     fun dragDismiss(dy: Float) = setDismiss(dismissY + dy)

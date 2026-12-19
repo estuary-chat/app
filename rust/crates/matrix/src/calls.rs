@@ -44,8 +44,8 @@ use matrix_sdk::{
             voip::get_turn_server_info,
         },
         events::{
-            AnyToDeviceEvent, AnyToDeviceEventContent, OriginalSyncMessageLikeEvent,
-            StateEventType,
+            AnySyncStateEvent, AnyToDeviceEvent, AnyToDeviceEventContent,
+            OriginalSyncMessageLikeEvent, StateEventType,
             rtc::notification::{CallIntent, NotificationType, RtcNotificationEventContent},
         },
         serde::{Base64, Raw},
@@ -53,7 +53,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_base::{crypto::CollectStrategy, deserialized_responses::EncryptionInfo};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::MatrixNetwork;
@@ -902,10 +902,28 @@ pub(super) async fn incoming_call(
     })
 }
 
-/// Keeps `tx` equal to the rooms (IDs) with a call going on, from their call memberships: looked
-/// at again after every sync, without asking the server.
+/// Keeps `tx` equal to the rooms (IDs) with a call going on, from their call memberships, without
+/// asking the server: looked at again when a call membership changes in a room the sync covers,
+/// and every [`CALLS_RECHECK`] while a call is going on (a membership lapses without an event).
+/// Not after every sync: following every room update copied each whole sync response for it.
 pub(super) async fn watch_active_calls(client: Client, tx: watch::Sender<Vec<String>>) {
-    let mut updates = client.subscribe_to_all_room_updates();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    let notify = changed.clone();
+    let handler = client.add_event_handler(move |raw: Raw<AnySyncStateEvent>| {
+        let notify = notify.clone();
+        async move {
+            if raw
+                .get_field::<String>("type")
+                .ok()
+                .flatten()
+                .is_some_and(|kind| kind == MEMBER_TYPE)
+            {
+                notify.notify_one();
+            }
+        }
+    });
+    // Removed with this task (it's aborted when the account goes).
+    let _handler = client.event_handler_drop_guard(handler);
     loop {
         let mut active: Vec<String> = client
             .joined_rooms()
@@ -914,19 +932,29 @@ pub(super) async fn watch_active_calls(client: Client, tx: watch::Sender<Vec<Str
             .map(|room| room.room_id().to_string())
             .collect();
         active.sort();
+        let calls = !active.is_empty();
         tx.send_if_modified(|current| {
-            let changed = *current != active;
-            if changed {
+            let modified = *current != active;
+            if modified {
                 *current = active;
             }
-            changed
+            modified
         });
-        match updates.recv().await {
-            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-            Err(broadcast::error::RecvError::Closed) => return,
+        if calls {
+            tokio::select! {
+                () = changed.notified() => {}
+                () = tokio::time::sleep(CALLS_RECHECK) => {}
+            }
+        } else {
+            changed.notified().await;
         }
+        // Handlers run while the sync response is being applied: let it finish.
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
+
+/// How often the rooms with a call going on are looked at again while there are any.
+const CALLS_RECHECK: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 mod tests {

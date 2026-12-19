@@ -118,8 +118,8 @@ val AppPrefs.whatsAppCallsInEstuary: Boolean
  */
 data class AppPrefs(
     // --- Chats ---
-    /** The keyboard's Enter key sends (else it starts a new line). */
-    val enterSends: Boolean = false,
+    /** When the keyboard's Enter key sends (else it starts a new line). */
+    val enterSends: EnterSends = EnterSends.Automatic,
     /** Swiping a message to the left replies to it. */
     val swipeToReply: Boolean = true,
     /** Joins, leaves, name changes and other room and group events in the timeline. */
@@ -259,11 +259,29 @@ val AppPrefs.wallpaperColor: Int?
 val AppPrefs.wallpaperPath: String?
     get() = wallpaper?.takeIf { !it.startsWith("#") }
 
+/** When the keyboard's Enter key sends the message (else it starts a new line). */
+enum class EnterSends {
+    /** With a hardware keyboard: the desktop's, or one connected to the phone (DeX and the like). */
+    Automatic,
+    Always,
+    Never,
+    ;
+
+    /** Whether Enter sends now, [hardwareKeyboard] connected or not. */
+    fun sends(hardwareKeyboard: Boolean): Boolean = this == Always || (this == Automatic && hardwareKeyboard)
+}
+
 /**
  * Keeps [AppPrefs] in [stored] (on Android the SharedPreferences file `app_prefs`) and publishes
- * changes. [defaults]: what's unset means on this platform (the desktop sends with Enter).
+ * changes. [defaults]: what's unset means on this platform. [enterSendsWasOff]: what "Enter
+ * sends" switched off (before it had three choices) becomes: on the desktop, where it was on
+ * unless turned off, Never; on Android, where off was how it came, Automatic.
  */
-class AppPrefsStore(private val stored: KeyValueStore, private val defaults: AppPrefs = AppPrefs()) {
+class AppPrefsStore(
+    private val stored: KeyValueStore,
+    private val defaults: AppPrefs = AppPrefs(),
+    private val enterSendsWasOff: EnterSends = EnterSends.Automatic,
+) {
     private val state = MutableStateFlow(read())
 
     val prefs: StateFlow<AppPrefs> = state.asStateFlow()
@@ -281,7 +299,12 @@ class AppPrefsStore(private val stored: KeyValueStore, private val defaults: App
         fun auto(key: String, default: AutoDownload) =
             stored.getString(key)?.let { name -> AutoDownload.entries.firstOrNull { it.name == name } } ?: default
         return AppPrefs(
-            enterSends = bool("enter_sends", defaults.enterSends),
+            enterSends = stored.getString("enter_sends_mode")?.let { name -> EnterSends.entries.firstOrNull { it.name == name } }
+                ?: when {
+                    !stored.contains("enter_sends") -> defaults.enterSends
+                    bool("enter_sends", false) -> EnterSends.Always
+                    else -> enterSendsWasOff
+                },
             swipeToReply = bool("swipe_to_reply", defaults.swipeToReply),
             showRoomEvents = bool("show_room_events", defaults.showRoomEvents),
             showUnsupported = bool("show_unsupported", defaults.showUnsupported),
@@ -363,7 +386,9 @@ class AppPrefsStore(private val stored: KeyValueStore, private val defaults: App
     }
 
     private fun write(p: AppPrefs) = stored.edit {
-        putBoolean("enter_sends", p.enterSends)
+        putString("enter_sends_mode", p.enterSends.name)
+        // For versions before the three choices.
+        putBoolean("enter_sends", p.enterSends == EnterSends.Always)
         putBoolean("swipe_to_reply", p.swipeToReply)
         putBoolean("show_room_events", p.showRoomEvents)
         putBoolean("show_unsupported", p.showUnsupported)

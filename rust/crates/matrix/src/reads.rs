@@ -39,6 +39,8 @@ pub(super) struct Reads {
     rooms: Mutex<HashMap<OwnedRoomId, Read>>,
     /// The inbox should be redrawn.
     pub(super) changed: Notify,
+    /// A read was marked, its receipt maybe not sent yet ([`Self::resend`]).
+    marked: Notify,
     /// The user turned read receipts off: receipts are private (only their own devices see
     /// them).
     private_receipts: AtomicBool,
@@ -111,6 +113,7 @@ impl Reads {
             },
         );
         self.changed.notify_one();
+        self.marked.notify_one();
     }
 
     /// The receipt for `room` reached the server.
@@ -147,9 +150,14 @@ impl Reads {
         }
     }
 
-    /// Sends the receipts that failed before, now and then, until each one goes through.
+    /// Sends the receipts that failed before, now and then, until each one goes through. With
+    /// none waiting, it sleeps until a read is marked: no timer while every receipt went through.
     pub(super) async fn resend(&self, client: Client) {
         loop {
+            let waiting = self.lock().values().any(|read| read.unsent.is_some());
+            if !waiting {
+                self.marked.notified().await;
+            }
             tokio::time::sleep(Duration::from_secs(30)).await;
             let unsent: Vec<(OwnedRoomId, OwnedEventId)> = self
                 .lock()

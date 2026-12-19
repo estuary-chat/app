@@ -31,6 +31,7 @@ val LocalMessageGestures = compositionLocalOf<MessageGestures?> { null }
 fun Modifier.mediaClickable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val gestures = LocalMessageGestures.current ?: return clickable(enabled = enabled, onClick = onClick)
     val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val touch = LocalApp.current.platform.touch
     return combinedClickable(
         onClick = {
             when {
@@ -38,7 +39,7 @@ fun Modifier.mediaClickable(enabled: Boolean = true, onClick: () -> Unit): Modif
                 enabled -> onClick()
             }
         },
-        onLongClick = if (desktop) null else {
+        onLongClick = if (!touch) null else {
             { if (gestures.selecting) gestures.onToggleSelect() else gestures.onLongPress() }
         },
     )

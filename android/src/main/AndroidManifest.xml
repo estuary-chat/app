@@ -72,15 +72,28 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Estuary">
+        <!-- Samsung DeX: the app keeps running when the screen's density changes (DeX on or off). -->
+        <meta-data
+            android:name="com.samsung.android.keepalive.density"
+            android:value="true" />
         <!-- singleTask: the OAuth redirect must return to the existing activity (and its
-             in-progress sign-in), not stack a new one on top of the browser tab. -->
+             in-progress sign-in), not stack a new one on top of the browser tab.
+             configChanges: resizing its window (DeX, Smart Connect, desktop windowing), turning,
+             a keyboard plugged in or the dark theme changing don't start it again; Compose
+             follows them as they come. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTask"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.Estuary"
             android:windowSoftInputMode="adjustResize">
+            <!-- The smallest a desktop window may be made: one pane still fits. -->
+            <layout
+                android:minWidth="360dp"
+                android:minHeight="420dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

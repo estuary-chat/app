@@ -73,6 +73,8 @@
     <string name="filter_clear">Clear filters</string>
     <string name="filter_all_chats">All chats</string>
     <string name="filter_menu">Filters</string>
+    <string name="filter_unread_only">Only unread chats</string>
+    <string name="filter_more">More filters</string>
     <string name="spaces_all">All spaces</string>
     <string name="chat_option_favourite">Favourite</string>
     <string name="chat_option_low_priority">Low priority</string>
@@ -244,6 +246,8 @@
     <string name="timeline_seen_at">%1$s at %2$s</string>
     <string name="timeline_you">You</string>
     <string name="timeline_replying_to">Replying to %1$s</string>
+    <string name="composer_selected">Selected: %1$s</string>
+    <string name="composer_walk_hint">↑ ↓: other messages. Enter on an empty line: this one’s actions. Esc: done.</string>
     <string name="timeline_reply_cancel">Cancel reply</string>
     <string name="timeline_reply_loading">Loading the message…</string>
     <string name="timeline_reply_unknown">Someone</string>
@@ -592,6 +596,7 @@
     <string name="profile_title">Profile</string>
     <string name="profile_change_photo">Change photo</string>
     <string name="profile_remove_photo">Remove photo</string>
+    <string name="ci_avatar_theirs">Use their own photo</string>
     <string name="profile_name">Your name</string>
     <string name="profile_username">Username</string>
     <string name="profile_username_key">Username key: %1$s. People who find you by your username need it. You can change both in the WhatsApp app on your phone.</string>
@@ -936,6 +941,9 @@
     <!-- Desktop file dialogs' titles. -->
     <string name="picker_choose_files">Choose files</string>
     <string name="picker_save_as">Save as</string>
+    <string name="picker_filter_images">Pictures</string>
+    <string name="picker_filter_videos">Videos</string>
+    <string name="picker_filter_media">Pictures and videos</string>
     <!-- Emoji picker categories (as AndroidX's emoji picker names them). -->
     <string name="emoji_category_emotions">SMILEYS AND EMOTIONS</string>
     <string name="emoji_category_people">PEOPLE</string>

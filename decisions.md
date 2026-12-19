@@ -487,6 +487,47 @@ cargo-ndk adds `-Wl,-z,max-page-size=16384` for 64-bit targets. To verify:
 $NDK/toolchains/llvm/prebuilt/<host>/bin/llvm-readelf -lW libestuary_core.so | grep LOAD   # Align 0x4000
 ```
 
+### Size and resource use
+
+What keeps Estuary small and light (a pass made for 0.8.0):
+
+- **R8 (Android):** the app's code is shrunk, optimised and obfuscated (renamed). Play asks for
+  at least 25% of each in apps with 10 MB of DEX or more, and reads it from
+  `BUNDLE-METADATA/com.android.tools/r8.json` in the bundle. 0.7.2 still had `-dontobfuscate`
+  (from 0.3.0), so nothing was renamed. Without it, a local release build measured about 94%
+  obfuscated, 93% optimised and 93% shrunk, and the DEX went from 35.6 MB to 28.8 MB. R8 works on
+  `androidx`, `kotlin`, `kotlinx` and `chat.estuary` (`optimization.packageScope`); other libraries
+  stay as they come. The core's bindings are kept whole (`bindings/consumer-rules.pro`), and file
+  names and line numbers stay in stack traces. The bundle carries R8's mapping, so Play shows crash
+  reports readably. For the GitHub APK, keep the release build's
+  `android/build/outputs/mapping/release/mapping.txt` to decode them (`retrace`). Only English
+  resources are packed (`localeFilters`): the app has no other language.
+- **The Rust core:** release builds log at info at most (`release_max_level_info` for `tracing`
+  and `log`: debug and trace calls compile away). Android links with RELR relocations (a smaller
+  library that loads faster; minSdk 31 has them). The desktop's core uses the `desktop-release`
+  profile: release without debug info (`strip = "debuginfo"`). Symbols stay, because UniFFI reads
+  them from Linux libraries.
+- **Databases:** the Matrix store keeps 4 connections, a 1 MB page cache and a 2 MB journal; the
+  core's own stores cap their journal at 4 MiB and keep temporary tables in memory. Disappearing
+  WhatsApp messages are found through an index (`messages_by_expiry`), not by reading every message.
+- **Work done less often:**
+  - The WhatsApp chat list is updated chat by chat (a full reload only after a lag or an error).
+  - Group and channel details are fetched again at most every 12 hours after connecting.
+  - Matrix calls are noticed from room events, not by polling.
+  - Read receipts wait for something to send instead of waking every 30 seconds.
+  - Typing goes unprocessed when no screen listens.
+  - Link previews read at most 512 KB.
+- **The UI:**
+  - GIFs, round videos, Lottie stickers and the desktop's animated pictures play only while
+    on screen.
+  - The voice player lets go of its decoder after a while idle.
+  - The sending clock ticks in steps.
+  - Recompositions were trimmed: account looks, the timeline's callbacks, the typing timer.
+  - The desktop keeps 96 MB of decoded pictures, emptied while the window is in the tray.
+- **The desktop's JVM:** compact object headers, a periodic G1 collection every minute that
+  hands unused heap back to the system (`MinHeapFreeRatio` 10, `MaxHeapFreeRatio` 30), string
+  deduplication, no perf-data file.
+
 ## How it works
 
 ### Accounts
@@ -569,7 +610,11 @@ own sessions.
   unknown tags; links limited to safe schemes; nothing runs in a WebView). WhatsApp's
   `*bold*` / `_italic_` / `~strike~` / `` `code` `` / ```` ``` ```` / `> quote` markup becomes the
   same safe subset (`networks/whatsapp/markup.rs`, everything else escaped). Plain-text links are
-  clickable. The composer is a rich-text (WYSIWYG) editor (compose-rich-editor): bold, italic,
+  clickable. A line break written in an HTML body's text shows as one (`softBreaksToBr` in
+  `RichText.kt`): many apps, bridges and bots send Markdown's single line break ("soft break") as it
+  is, which HTML would show as a space, though the sender typed a new line and the plain body has
+  one. Breaks that only lay out the HTML (next to a block's tag) and those in `<pre>` are left
+  alone. Estuary's own messages already send `<br>` (ruma turns soft breaks into hard ones). The composer is a rich-text (WYSIWYG) editor (compose-rich-editor): bold, italic,
   strikethrough, code, code blocks, quotes, lists and links show as they're typed (from the
   formatting bar, the selection menu, or typed Markdown / WhatsApp markers such as `**bold**`,
   `> `, ```` ``` ````). Formatted messages go to Matrix as HTML with a plain body, unformatted ones
@@ -646,17 +691,71 @@ own sessions.
   Linux the settings portal's, then GNOME's or KDE's setting), made as Android makes Material You
   ("tonal spot") and the desktop's default where there is one.
 - **The desktop:** pop-ups are centred dialogs; long lists of options in them scroll
-  (`AppPopup(scrollable = true)`, only for content that doesn't scroll itself). The chat list's
-  and the Spaces tab's filters are a menu behind a filter button at the right of the title bar,
-  marked while any are on (phones keep the chips), and Settings is on the rail, whose names follow
-  the Tab labels setting. A message's hover bar sits beside it on its open side when the row has
-  room, else over its far top corner. Keyboard: Ctrl+K / Ctrl+F search, Ctrl+1/2/3 the tabs, Alt+↑/↓ (and
+  (`AppPopup(scrollable = true)`, only for content that doesn't scroll itself). The Spaces tab's
+  filters are a menu behind a filter button at the right of the title bar, marked while any are on
+  (phones keep the chips); the chat list's button is in two: the filter shows only unread chats at
+  a click, the arrow beside it opens the menu of the others. Settings is on the rail, whose names
+  follow the Tab labels setting. A message's hover bar sits beside it on its open side when the row
+  has room, else over its far top corner; it goes once one of its actions is used, until the mouse
+  comes back (focus shows it only from the keyboard). A double click on a message replies to it.
+  A chat opened from the Search tab brings the chat list back beside it. File dialogs on Windows
+  are Explorer's own (IFileOpenDialog/IFileSaveDialog through JNA, `WindowsFileDialogs.kt`), AWT's
+  FileDialog elsewhere and as the fallback. Keyboard: Ctrl+K / Ctrl+F search (Ctrl+K also from the
+  message box while the Search tab shows), Ctrl+1/2/3 the tabs, Alt+↑/↓ (and
   Ctrl+Tab, Ctrl+Page Up/Down) the previous or next chat, Alt+Shift+↑/↓ the previous or next
-  unread one, Ctrl+N a new chat, Ctrl+, Settings, Ctrl+/ or F1 the list of them all
-  (`ShortcutsSheet`). In search, ↑/↓ move through the results and Enter opens one; an opened chat
-  has the cursor in its message box. Links and files open with Java's Desktop, else (Linux, where
-  it needs GTK) `xdg-open`, then `gio open`; with no browser at all, the sign-in shows its link to
-  copy, and the browser's return still arrives.
+  unread one, Ctrl+N a new chat, Ctrl+, Settings, F6 / Shift+F6 between the rail, the chat list
+  and the message box (`FocusRegions`), Ctrl+/ or F1 the list of them all (`ShortcutsSheet`). In
+  search, ↑/↓ move through the results and Enter opens one; an opened chat has the cursor in its
+  message box. Links and files open with Java's Desktop, else (Linux, where it needs GTK)
+  `xdg-open`, then `gio open`; with no browser at all, the sign-in shows its link to copy, and the
+  browser's return still arrives.
+- **Keyboard first (the message box):**
+  - **Choosing a message:** ↑ past the start of the text (in an empty box at once; otherwise the
+    first ↑ takes the caret to the start) highlights the newest message, and ↑/↓ go through them
+    (`TimelineUiState.keyboardTarget`, `ChatLooks.composerKeys`). A gallery counts as one message.
+    Older messages load as the highlight nears the oldest loaded. ↓ past the newest, Esc, or sending
+    lets go.
+  - **Replying:** the highlighted message is the reply too (the reply bar shows it; one that can't be
+    replied to shows as "Selected"), so text sent answers it, as in Telegram Desktop.
+  - **Acting on it:** Enter in an empty box, Shift+F10 or the Menu key opens its menu, with its
+    first row highlighted: ↑/↓ go through the rows (↑ from the first: the reactions, ←/→ among
+    them) and Enter does the highlighted one. The menu keeps that highlight itself
+    (`MessageActionsSheet`), rather than moving focus from button to button, so it always shows.
+  - **Message commands:** `/edit [text]`, `/delete`, `/forward`, `/copy`, `/pin` / `/unpin`,
+    `/star` / `/unstar`, `/link`, `/thread`, `/info`, `/select`, `/translate`, `/save`, `/retry`,
+    `/history`, `/source`, and `/react` (without an emoji, the picker). Each acts on the chosen
+    message and runs the same row of its menu, so it's there only where the menu has it
+    (`messageActions` in `MessageActions.kt`, `CommandSpec.message`). Typing `/` with a message
+    chosen suggests them first. `/edit` with none chosen edits the user's last message (the old
+    ↑ shortcut).
+  - **Chat commands:** `/attach`, `/search`, `/mute` / `/unmute`, `/unread` (marks it and closes
+    it), `/call` / `/video`.
+  - **No new Ctrl or Alt combinations:** the user asked for as little clash with the system's
+    shortcuts as possible; emoji stay on `:`.
+  - **Pop-ups and focus:**
+    - Pop-ups take focus on their first control when opened.
+    - Menus, the chat list and the emoji grid move focus with the arrow keys.
+    - The emoji search picks the first result on Enter and goes into the grid on ↓.
+    - The media viewer pages with ←/→, zooms with + / − / 0 and closes on Esc.
+- **Android with a mouse or keyboard (DeX, Smart Connect, desktop windowing):** built for the
+  input that's there, not for a device.
+  - **A mouse or touchpad** (an `InputManager` listener; injected ones count, pens and touch screens
+    don't) makes `Platform.mouseAndKeyboard` true. It's snapshot state, so screens follow it: the
+    hover bar, right-click menus, text selection by dragging, centred dialogs, the rail, other
+    screens beside the list.
+  - **Long presses** stay on (`Platform.touch`), for touch screens in DeX.
+  - **A hardware keyboard** (the system's configuration) makes `Platform.hardwareKeyboard` true:
+    the window's shortcuts (`EstuaryActivity.dispatchKeyEvent`, before the focused field, with an
+    unclaimed Esc going back), the message box taking the cursor when a chat opens, and "Enter
+    sends: Automatic". "Enter sends" is Automatic / Always / Never; the old switch's on became
+    Always, its off Automatic on Android and Never on the desktop. The app's shortcuts are in
+    Android's own list (Meta+/).
+  - **The window:** MainActivity handles size, density, uiMode and keyboard changes itself
+    (resizing a window doesn't start it again), has a minimum size, and keeps its process across
+    entering and leaving DeX (Samsung's `keepalive.density`).
+  - **Files:** files dragged from other apps attach (`FileDrop.android.kt`, with the drag's
+    permission), and Ctrl+V pastes copied pictures and files.
+  - **Not yet:** chats in windows of their own on Android.
 - **WhatsApp names:** people known only by LID are linked to their phone numbers from group member
   lists and whatsapp-rust's LID map, so their address-book names show in history.
 
@@ -669,6 +768,9 @@ own sessions.
   addresses, server ACL, room version and upgrade); WhatsApp groups get WhatsApp's group settings
   (who may edit info, send and add people, approvals, disappearing messages). Members' roles are a
   choice (Admin, Moderator, Member or a custom power level), changeable only where allowed.
+  A picture set on a chat can be removed (`ChatDetails.has_own_avatar`: Matrix's `m.room.avatar`,
+  a WhatsApp group's photo); in a Matrix direct chat that's "Use their own photo", since the room's
+  picture hides the other person's.
 - **Spaces and communities:** add and remove rooms (groups), create rooms in them, suggested rooms.
   Leaving a Matrix space offers to leave the rooms in it (and its sub-spaces) too, preselecting
   those in no other space of the user's.
@@ -890,6 +992,76 @@ usage-numbers choice and random ID, downloaded updates, their notification chann
 2026-12-07.
 
 - **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
+
+### MCP server (desktop)
+
+Settings › AI assistants › MCP server lets AI apps on the same computer (Claude Code, Claude
+Desktop, anything that speaks the [Model Context Protocol](https://modelcontextprotocol.io)) use
+Estuary. It is **off by default**; what assistants may do is chosen under Advanced.
+
+- **Where:** `shared/…/mcp/` holds what every platform could share: the settings and permissions
+  (`McpSettings.kt`, the device-only `mcp` store, not in backups), the tools (`McpTools.kt`: the
+  same core calls the screens make) and the protocol (`McpProtocol.kt`). The desktop runs it:
+  `desktop/…/DesktopMcp.kt` (host, token, HTTP server), `McpBridge.kt` (stdio), `McpApprovalWindow.kt`.
+- **Transport:** Streamable HTTP, JSON answers only (no event streams, nothing server-initiated),
+  on `127.0.0.1:47823/mcp` (the port can be changed). Both protocol eras are served: the stateless
+  2026-07-28 protocol (`_meta` on every request, `server/discover`, headers that must match the
+  body, `resultType`, and `ttlMs` with `cacheScope: private` on `server/discover` and `tools/list`,
+  which Claude's Cowork and Code sessions insist on) and the `initialize` ones (2025-03-26,
+  2025-06-18, 2025-11-25; the session id only names the client). GET and DELETE get 405.
+- **Who may connect:** a 256-bit token sent as `Authorization: Bearer`, compared in constant time.
+  It is kept in the data folder outside the settings (`mcp-token.dpapi`, DPAPI-sealed on Windows;
+  `mcp-token`, mode 600, elsewhere), so it is in no backup; New token replaces it. Requests whose
+  `Host` isn't the loopback name or whose `Origin` is a web page get 403 (DNS rebinding, browsers).
+  Other programs run by the same user can read the data folder anyway, so the token keeps out
+  other users, web pages and sandboxed apps, not the user's own programs.
+- **Claude Desktop extension:** Settings › MCP server › "Show the extension file" writes an MCP
+  Bundle (`estuary.mcpb`, `ClaudeDesktopBundle.kt`; spec: github.com/modelcontextprotocol/mcpb,
+  manifest 0.3) and picks it out in the file manager, to drag onto Claude Desktop's Settings ›
+  Desktop app › Extensions (Manage) page; "Save a copy…" keeps one elsewhere. It isn't opened
+  directly: Claude Desktop from the Microsoft Store registers no `.mcpb` file type, so opening the
+  file reaches nothing there. The bundle is a `node` server
+  (Claude Desktop has Node built in) whose script only runs the installed Estuary with `--mcp`,
+  this install's path first, then where the installers put it. The spec documents only servers
+  inside the bundle, hence the script rather than pointing at the app. It holds no secret: the
+  token, the permissions and starting the app stay Estuary's. Not found, it answers every request
+  with how to fix that. The script gives Estuary pipes of its own rather than handing on Claude
+  Desktop's (from its packaged, built-in Node they didn't always work, and the server ended at
+  once), and says on stderr, which Claude Desktop logs, which Estuary it started and how it ended.
+  The web and phone apps can't use it: claude.ai reaches only servers on the internet (connectors
+  by URL), and Estuary's stays on this computer.
+- **Cowork and Claude Code plugin:** "Show the plugin file" writes `estuary-plugin.zip`
+  (`ClaudePlugin.kt`: `.claude-plugin/plugin.json` and `.mcp.json`, claude.com/docs/plugins), to
+  upload in Claude (your plugins › Add › Upload plugin). Its server runs this install's Estuary
+  with `--mcp`. A plugin's local server runs only in Claude Code and in Cowork sessions on the
+  computer, not in chats (the extension is for those). It holds no token, but the program's path
+  (with the user's name in it on Windows) goes to Claude with it.
+- **Inside another app's container:** started by a Microsoft Store app (Claude Desktop from the
+  Store), `--mcp` runs in that app's MSIX container, where writes to AppData can land in that
+  app's own folder. So it never starts Estuary from there (`WindowsPackage.foreign`): it asks for
+  Estuary to be opened first. If an Estuary it starts ends at once (an older one without the MCP
+  server has the data), it says so rather than waiting.
+- **Claude Desktop** starts its servers itself over stdio: `Estuary --mcp` passes
+  each line to the running app's server with the token it reads itself, adding the headers the
+  stateless protocol wants, and starts Estuary in the tray if it isn't running (or has no token
+  yet: the app makes it when its server starts). It opens no window
+  and no core, and writes nothing but messages to stdout. The MSIX gets an execution alias
+  (`estuary.exe`, in the user's PATH) for this: a packaged app's own path can't be run by others.
+- **What assistants get:** tools behind eight permissions (see chats, read messages, find people,
+  send, react, mark read, organise chats, edit and delete own messages); only reading by default.
+  `tools/list` shows only the allowed tools; a tool turned off since is refused with a readable
+  error (clients see list changes when they reconnect: no `listChanged`). Locked chats and
+  accounts the user left out don't exist for assistants. While the app lock is engaged, every
+  call is refused. Calls are limited to 120 a minute, 20 of them changes.
+- **Asking first** (on by default): every message an assistant sends, edits or deletes waits for
+  the user's OK in a small window over the others (two minutes, then no).
+- **Activity:** what assistants did (tool, chat name, client name, outcome) is listed while the
+  app runs, never stored. Nothing of the requests or messages is logged.
+- **Mobile:** not yet. Options weighed: the desktop app as the bridge (assistants use the phone's
+  accounts through the desktop's; nothing new on the phone), a server on the phone over the local
+  network (a foreground service and an open port: battery and exposure), Android's AppFunctions
+  (on-device assistants; the API is still young), and a tunnel the user runs (Tailscale). A relay
+  of ours is out: chats would pass a server.
 
 ### Calls
 
@@ -1484,6 +1656,9 @@ Not built yet, roughly in the planned order:
    as centred dialogs instead of sheets, right-click doing what a long press does (a message's
    actions, a chat's options, a tab's account filter), a bar of quick reactions, reply and more
    over the message the mouse is on, and ↑/↓ and Enter through the composer's suggestions.
+   Since 0.8.0: keyboard-first use (choosing a message from the composer with ↑, message and chat
+   commands, F6 between regions, menus and pop-ups by keyboard), Windows' own file dialogs, and
+   an MCP server for AI apps (off by default; see "MCP server (desktop)").
    macOS: a DMG for Apple silicon, signed with Estuary's own certificate.
    Still to do: Linux location (GeoClue); the AppImage and the MSIX are built but not yet
    tried on a clean machine.

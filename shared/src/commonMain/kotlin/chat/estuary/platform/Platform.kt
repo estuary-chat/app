@@ -22,10 +22,21 @@ import org.jetbrains.compose.resources.StringResource
  */
 interface Platform {
     /**
-     * Used with a mouse and keyboard (the desktop): text can be selected by dragging, keyboard
-     * shortcuts work. On touch screens a long press selects messages instead.
+     * Used with a mouse or touchpad: the desktop, and Android with one connected (DeX, Smart
+     * Connect, desktop windowing on a monitor). The UI is the desktop's then: actions over the
+     * message the pointer is on, right-click menus, text selected by dragging, centred dialogs.
+     * Read in composition, it follows a mouse coming and going.
      */
     val mouseAndKeyboard: Boolean get() = false
+
+    /**
+     * A hardware keyboard is connected (the desktop: always): keyboard shortcuts, Enter sends
+     * ("Automatic"), ↑ from the message box goes through the messages.
+     */
+    val hardwareKeyboard: Boolean get() = mouseAndKeyboard
+
+    /** The screen is touched (Android, a DeX tablet too): long presses do what right-clicks do. */
+    val touch: Boolean get() = !mouseAndKeyboard
 
     val horizontalResizeCursor: PointerIcon get() = PointerIcon.Default
 
@@ -60,8 +71,8 @@ interface Platform {
     fun clipboardText(): String?
 
     /**
-     * Whether the clipboard holds files or a picture, which pasting into a chat sends (the
-     * desktop; Android's keyboards hand pictures over themselves).
+     * Whether the clipboard holds files or a picture, which pasting into a chat with a hardware
+     * keyboard (Ctrl+V) sends. On-screen keyboards hand pictures over themselves.
      */
     fun clipboardHasFiles(): Boolean = false
 

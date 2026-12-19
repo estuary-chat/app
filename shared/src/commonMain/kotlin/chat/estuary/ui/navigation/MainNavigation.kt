@@ -1,6 +1,9 @@
 package chat.estuary.ui.navigation
 
 import chat.estuary.ui.common.Shortcut
+import chat.estuary.ui.common.FocusRegions
+import androidx.compose.runtime.CompositionLocalProvider
+import chat.estuary.ui.common.LocalFocusRegions
 import chat.estuary.ui.common.ShortcutsSheet
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -149,6 +152,9 @@ sealed interface Route {
     data object Preferences : Route
     data object Backup : Route
 
+    /** Settings › MCP server (where the app has one). */
+    data object Mcp : Route
+
     /** Settings › Storage, and one chat's downloads (`chatId` null: files of no known chat). */
     data object Storage : Route
     data class ChatStorage(val accountId: String, val chatId: String?, val title: String) : Route
@@ -268,12 +274,16 @@ fun MainNavigation(modifier: Modifier = Modifier) {
 
     // Keyboard shortcuts (desktop) for screens of their own, and the list of them all.
     var shortcutsShown by remember { mutableStateOf(false) }
+    // The parts of the window F6 goes between.
+    val regions = remember { FocusRegions() }
     LaunchedEffect(nav) {
         app.shortcuts.collect { shortcut ->
             when (shortcut) {
                 Shortcut.NewChat -> nav.push(Route.NewChat)
                 Shortcut.Settings -> if (nav.backStack.lastOrNull() != Route.Settings) nav.push(Route.Settings)
                 Shortcut.ShowShortcuts -> shortcutsShown = true
+                Shortcut.NextRegion -> regions.cycle(1)
+                Shortcut.PreviousRegion -> regions.cycle(-1)
                 else -> Unit
             }
         }
@@ -339,6 +349,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
     val pane: Map<String, Any> = if (app.platform.mouseAndKeyboard) ListDetailSceneStrategy.detailPane() else emptyMap()
     val selectedChat = (nav.backStack.lastOrNull { it is Route.Chat } as Route.Chat?)?.chat
 
+    CompositionLocalProvider(LocalFocusRegions provides regions) {
     NavDisplay(
         backStack = nav.backStack,
         onBack = nav::pop,
@@ -516,7 +527,11 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenPreferences = { nav.push(Route.Preferences) },
                     onOpenBackup = { nav.push(Route.Backup) },
                     onOpenStorage = { nav.push(Route.Storage) },
+                    onOpenMcp = { nav.push(Route.Mcp) },
                 )
+            }
+            entry<Route.Mcp>(metadata = pane) {
+                chat.estuary.ui.settings.McpScreen(onBack = nav::pop)
             }
             entry<Route.Storage>(metadata = pane) {
                 chat.estuary.ui.settings.StorageScreen(
@@ -608,6 +623,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             addAccountEntries(nav, canLeave = true, pane)
         },
     )
+    }
 }
 
 /** The app without accounts: choose a network and sign in. */

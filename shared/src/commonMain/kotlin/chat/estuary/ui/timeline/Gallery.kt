@@ -195,6 +195,7 @@ fun GalleryRow(
     val own = first.isOwn
     val colors = MaterialTheme.colorScheme
     val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val touch = LocalApp.current.platform.touch
     var showOptions by remember { mutableStateOf(false) }
     val reactions = remember(row.events) { galleryReactions(row.events) }
     Box(Modifier.fillMaxWidth().padding(top = if (row.groupStart) 8.dp else 2.dp)) {
@@ -266,7 +267,7 @@ fun GalleryRow(
                                         .background(colors.surfaceVariant)
                                         .combinedClickable(
                                             onClick = { if (selecting) onToggleSelect() else onOpen(event, item) },
-                                            onLongClick = if (desktop) null else onToggleSelect,
+                                            onLongClick = if (!touch) null else onToggleSelect,
                                         ),
                                 ) {
                                     handle?.path?.let { file ->

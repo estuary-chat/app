@@ -231,7 +231,8 @@ fun SearchTab(
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Each opening, also while the tab is already shown (Ctrl+K from the composer).
+    LaunchedEffect(opening) { focus.requestFocus() }
     val app = LocalApp.current
     val lockedKeys by app.chatLock.chats.collectAsState()
     val chatsUnlocked by app.chatLock.unlocked.collectAsState()

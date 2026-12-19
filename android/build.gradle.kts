@@ -26,6 +26,12 @@ android {
     }
     ndkVersion = libs.versions.ndk.get()
 
+    // Estuary is in English only: the libraries' translations (about 1 MB) stay out, and their
+    // few words on screen are English like the rest.
+    androidResources {
+        localeFilters += setOf("en")
+    }
+
     defaultConfig {
         applicationId = "chat.estuary"
         // Firebase (Matrix push): its settings from android/google-services.json, the strings Google's
@@ -48,8 +54,8 @@ android {
         minSdk = 31
         targetSdk = 37
         // 5 was the 0.3.99 update test.
-        versionCode = 17
-        versionName = "0.7.2"
+        versionCode = 18
+        versionName = "0.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -83,7 +89,9 @@ android {
         release {
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                // The app's own code too (its bindings to the core are kept whole: bindings/
+                // consumer-rules.pro). Other libraries are left as they come for now.
+                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**", "chat.estuary.**")
                 // The app's own rules: src/main/keepRules/app.keep.
             }
             signingConfig = signingConfigs.findByName("release")

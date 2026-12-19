@@ -9,10 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -27,7 +29,8 @@ import java.io.File
 /**
  * A picture file where animated GIFs and WebPs move (Coil shows only their first frame on the
  * desktop): Skia decodes one frame at a time, as it's shown, so a long GIF doesn't fill memory.
- * Anything else, or one that can't be read, is Coil's [AsyncImage].
+ * It moves only while on screen and while the window is drawn (not minimised or in the tray);
+ * otherwise, and for anything else or one that can't be read, it's Coil's [AsyncImage] (still).
  */
 @Composable
 internal fun AnimatedPicture(path: String, contentDescription: String?, contentScale: ContentScale, modifier: Modifier) {
@@ -41,14 +44,17 @@ internal fun AnimatedPicture(path: String, contentDescription: String?, contentS
     }
     DisposableEffect(playing) { onDispose { playing.close() } }
     var frame by remember(playing) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(playing) {
+    var onScreen by remember(playing) { mutableStateOf(false) }
+    LaunchedEffect(playing, onScreen) {
+        if (!onScreen) return@LaunchedEffect
         withContext(Dispatchers.Default) { playing.play { frame = it } }
     }
     val shown = frame
+    val watched = modifier.onVisibilityChanged(minFractionVisible = 0.25f) { onScreen = it }
     if (shown == null) {
-        AsyncImage(model = path, contentDescription = contentDescription, contentScale = contentScale, modifier = modifier)
+        AsyncImage(model = path, contentDescription = contentDescription, contentScale = contentScale, modifier = watched)
     } else {
-        Image(shown, contentDescription = contentDescription, contentScale = contentScale, modifier = modifier)
+        Image(shown, contentDescription = contentDescription, contentScale = contentScale, modifier = watched)
     }
 }
 
@@ -77,6 +83,9 @@ private class SkiaAnimation private constructor(private val codec: Codec) {
                 show(image)
                 previous = index
                 delay(info.duration.coerceAtLeast(MIN_FRAME_MS).toLong())
+                // Waits for the window to draw: none while it's minimised or hidden (the tray),
+                // so nothing is decoded for a window nobody sees.
+                withFrameNanos { }
             }
             round++
             val rounds = codec.repetitionCount

@@ -113,6 +113,7 @@ impl WhatsAppNetwork {
             approval_required: None,
             disappearing_seconds: None,
             peer_username: None,
+            has_own_avatar: jid.is_group() && summary.as_ref().is_some_and(|s| s.avatar_url.is_some()),
         };
         let client = self.client()?;
         if !jid.is_group() {

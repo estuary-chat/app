@@ -88,8 +88,8 @@ internal class DesktopBackup(private val app: DesktopApp) : AppBackup {
         private val PENDING = DATA.resolve("restore-pending")
         private const val STAGING = "restore-staging"
 
-        /** Settings that belong to this computer: the tray hint, the passcode. */
-        private val DEVICE_SETTINGS = setOf("desktop", "app_lock")
+        /** Settings that belong to this computer: the tray hint, the passcode, the MCP server. */
+        private val DEVICE_SETTINGS = setOf("desktop", "app_lock", DesktopMcpHost.STORE)
 
         /** Folders in the data folder that aren't the app's own files. */
         private val NOT_FILES = setOf("core", "cache", STAGING, "core.before-restore")

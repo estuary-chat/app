@@ -47,6 +47,10 @@ enum class Shortcut {
 
     /** Ctrl+/ or F1: the list of these shortcuts. */
     ShowShortcuts,
+
+    /** F6, Shift+F6: focus to the window's next part (the rail, the chat list, the chat), or the one before. */
+    NextRegion,
+    PreviousRegion,
 }
 
 /** The shortcut a key press is, if any (Ctrl or, on a Mac, ⌘). */
@@ -66,6 +70,7 @@ fun shortcutFor(event: KeyEvent): Shortcut? {
         command && (event.key == Key.Three || event.key == Key.NumPad3) -> Shortcut.SearchTab
         command && event.key == Key.Slash -> Shortcut.ShowShortcuts
         event.key == Key.F1 -> Shortcut.ShowShortcuts
+        event.key == Key.F6 -> if (event.isShiftPressed) Shortcut.PreviousRegion else Shortcut.NextRegion
         event.isAltPressed && event.isShiftPressed && event.key == Key.DirectionDown -> Shortcut.NextUnreadChat
         event.isAltPressed && event.isShiftPressed && event.key == Key.DirectionUp -> Shortcut.PreviousUnreadChat
         event.isAltPressed && event.key == Key.DirectionDown -> Shortcut.NextChat

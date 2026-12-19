@@ -33,6 +33,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.hoverable
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import chat.estuary.ui.media.LocalMessageGestures
@@ -152,6 +154,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -187,6 +190,18 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.animateScrollBy
+import chat.estuary.ui.common.focusRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import chat.estuary.core.EditVersion
 import chat.estuary.core.Member
 import chat.estuary.core.Mention
@@ -270,6 +285,12 @@ private fun TimelineContent(
         TimelineViewModel(it, chat, isDirect, threadRoot, showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents }, showUnsupported = prefsStore.prefs.map { p -> p.showUnsupported })
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // The composer's keys asking the message list for a page, or the highlighted message's actions.
+    val listRequests = remember(viewModel) { ListRequests() }
+    // The message the keyboard is on (↑ from the composer), while it's still there.
+    val keyboardTarget = remember(state.rows, state.keyboardTarget) {
+        state.keyboardTarget?.let { key -> state.rows?.firstOrNull { it.key == key }?.let(::targetEvent) }
+    }
     val snackbar = remember { SnackbarHostState() }
     val app = LocalApp.current
     val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
@@ -425,6 +446,11 @@ private fun TimelineContent(
         replyTo = state.replyTo,
         onProfile = { id -> profile = Triple(id, null, null) },
         onLeft = { onBack?.invoke() },
+        onAttach = { attaching = true },
+        onSearch = { searchOpen = true },
+        onCall = { video ->
+            app.calls.canCall(chat, isDirect).also { can -> if (can) app.calls.start(chat, name, isDirect, video) }
+        },
     )
     // WhatsApp groups: "@" suggests contacts who aren't in the group too.
     val outsiders = rememberOutsiderMentions(chat, isDirect, viewModel)
@@ -643,7 +669,40 @@ private fun TimelineContent(
                 whatsApp = chat.network == NetworkKind.WHATS_APP,
                 editing = state.editing,
                 onCancelEdit = viewModel::cancelEdit,
-                onEditLast = viewModel::editLastOwn,
+                target = keyboardTarget,
+                onWalk = viewModel::moveTarget,
+                onTargetMenu = { listRequests.menus.tryEmit(Unit) },
+                onPage = { listRequests.pages.tryEmit(it) },
+                onMessageCommand = { command, wants ->
+                    val chosen = viewModel.targetEvent() ?: viewModel.state.value.replyTo
+                    when {
+                        // With no message chosen, /info is the chat's, and /edit edits the last one.
+                        command == MessageCommand.Info && chosen == null -> {
+                            onOpenInfo?.invoke()
+                            true
+                        }
+                        command == MessageCommand.Edit && chosen == null -> viewModel.editLastOwn().also { edited ->
+                            if (!edited) viewModel.notice(Res.string.command_message_none.with())
+                        }
+                        chosen == null -> {
+                            viewModel.notice(Res.string.command_message_none.with())
+                            false
+                        }
+                        else -> listRequests.commands.tryEmit(MessageRequest(command, wants))
+                    }
+                },
+                onEditTo = { message ->
+                    // The chosen message (refused if it isn't the user's), else with none chosen their last one.
+                    val chosen = viewModel.targetEvent() ?: viewModel.state.value.replyTo ?: viewModel.lastOwnEditable()
+                    if (chosen != null && chosen.editable()) {
+                        viewModel.startEdit(chosen)
+                        viewModel.send(message)
+                        true
+                    } else {
+                        viewModel.notice(Res.string.command_message_cant.with())
+                        false
+                    }
+                },
                 onTextChange = viewModel::onComposerChanged,
                 typing = typing,
                 isDirect = isDirect,
@@ -730,6 +789,7 @@ private fun TimelineContent(
                 onForward = { forwarding = it },
                 chatName = name,
                 isDirect = isDirect,
+                listRequests = listRequests,
                 looks = BubbleLooks(
                     swipeToReply = prefs.swipeToReply,
                     largeEmoji = prefs.largeEmoji,
@@ -800,6 +860,7 @@ private fun TimelineList(
     chatName: String = "",
     isDirect: Boolean = true,
     looks: BubbleLooks = BubbleLooks(),
+    listRequests: ListRequests = remember { ListRequests() },
 ) {
     val platform = LocalApp.current.platform
     val listState = rememberLazyListState()
@@ -830,6 +891,33 @@ private fun TimelineList(
         if (newest != null && (own || listState.firstVisibleItemIndex <= 1)) listState.animateScrollToItem(0)
     }
     var actionsFor by remember { mutableStateOf<TimelineEvent?>(null) }
+    // Opened with Enter on the chosen message: the menu answers to the arrow keys at once.
+    var actionsFromKeys by remember { mutableStateOf(false) }
+    // The composer's keys: a page of messages (Page Up or Down), the highlighted one's actions.
+    LaunchedEffect(listRequests) {
+        launch {
+            listRequests.pages.collect { step ->
+                // The list runs from the bottom: older messages are further along it.
+                listState.animateScrollBy(-step * listState.layoutInfo.viewportSize.height * PAGE_FRACTION)
+            }
+        }
+        listRequests.menus.collect {
+            viewModel.targetEvent()?.let { event ->
+                actionsFromKeys = true
+                actionsFor = event
+            }
+        }
+    }
+    // The message the keyboard is on stays in sight.
+    LaunchedEffect(state.keyboardTarget) {
+        val key = state.keyboardTarget ?: return@LaunchedEffect
+        val index = newestFirst.indexOfFirst { it.key == key }
+        if (index < 0) return@LaunchedEffect
+        val layout = listState.layoutInfo
+        val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+        val inSight = item != null && item.offset >= layout.viewportStartOffset && item.offset + item.size <= layout.viewportEndOffset
+        if (!inSight) listState.animateScrollToItem(index, -layout.viewportSize.height / 3)
+    }
     var infoFor by remember { mutableStateOf<TimelineEvent?>(null) }
     var viewer by remember { mutableStateOf<ViewerItem?>(null) }
     // The message it's from, so the viewer can page through the chat's other photos and videos.
@@ -860,57 +948,114 @@ private fun TimelineList(
         )
     }
     val sheetApp = LocalApp.current
+    var deleting by remember { mutableStateOf<TimelineEvent?>(null) }
+    var reactingTo by remember { mutableStateOf<TimelineEvent?>(null) }
+    val imagePacks: (suspend () -> List<ImagePack>)? = if (chat.network == NetworkKind.MATRIX) {
+        { viewModel.imagePacks() }
+    } else {
+        null
+    }
+
+    /** What can be done with [event]: its menu's rows, which the message commands run too. */
+    @Composable
+    fun actionsOf(event: TimelineEvent): List<MessageAction> = messageActions(
+        event = event,
+        accountId = chat.accountId,
+        onReply = { viewModel.startReply(event) },
+        onEdit = { viewModel.startEdit(event) },
+        onAskDelete = { deleting = event },
+        onThread = if (threadRoot == null && onOpenThread != null && chat.network == NetworkKind.MATRIX) {
+            { event.eventId?.let(onOpenThread) }
+        } else {
+            null
+        },
+        onForward = { onForward(listOf(event)) },
+        onSelect = { viewModel.toggleSelected(event) },
+        isPinned = state.pinned.any { it.eventId == event.eventId },
+        onPin = { viewModel.pin(event, state.pinned.none { it.eventId == event.eventId }) },
+        onHistory = { listScope.launch { history = viewModel.editHistory(event).takeIf { it.isNotEmpty() } } },
+        onSource = if (chat.network == NetworkKind.MATRIX) {
+            { listScope.launch { source = viewModel.eventSource(event) } }
+        } else {
+            null
+        },
+        onRetry = if (event.sendState is SendState.Failed) { { viewModel.retry(event) } } else null,
+        // A failed message, or the user's own one still sending ("Delete": see TimelineViewModel.discard).
+        onDiscard = if (event.sendState is SendState.Failed || (event.isOwn && event.sendState == SendState.Sending)) {
+            { viewModel.discard(event) }
+        } else {
+            null
+        },
+        isStarred = event.eventId in state.starred,
+        onStar = { viewModel.star(event, chatName) },
+        onDeleteForMe = { viewModel.deleteForMe(event) },
+        onReplyPrivately = if (!isDirect && !event.isOwn && threadRoot == null) {
+            { replyPrivately(sheetApp, chat, event) }
+        } else {
+            null
+        },
+        // Own messages (who got and read them); on Matrix also others' in groups (who read them).
+        onInfo = if (event.isOwn || (chat.network == NetworkKind.MATRIX && !isDirect)) {
+            { infoFor = event }
+        } else {
+            null
+        },
+    )
+
     actionsFor?.let { event ->
         MessageActionsSheet(
             event = event,
-            onDismiss = { actionsFor = null },
+            onDismiss = {
+                actionsFor = null
+                actionsFromKeys = false
+            },
             onReact = { viewModel.toggleReaction(event, it) },
-            imagePacks = if (chat.network == NetworkKind.MATRIX) {
-                { viewModel.imagePacks() }
-            } else {
-                null
-            },
+            actions = actionsOf(event),
+            fromKeys = actionsFromKeys,
+            imagePacks = imagePacks,
             accountId = chat.accountId,
-            onReply = { viewModel.startReply(event) },
-            onEdit = { viewModel.startEdit(event) },
-            onDelete = { viewModel.delete(event) },
-            onThread = if (threadRoot == null && onOpenThread != null && chat.network == NetworkKind.MATRIX) {
-                { event.eventId?.let(onOpenThread) }
-            } else {
-                null
-            },
-            onForward = { onForward(listOf(event)) },
-            onSelect = { viewModel.toggleSelected(event) },
-            isPinned = state.pinned.any { it.eventId == event.eventId },
-            onPin = { viewModel.pin(event, state.pinned.none { it.eventId == event.eventId }) },
-            onHistory = { listScope.launch { history = viewModel.editHistory(event).takeIf { it.isNotEmpty() } } },
-            onSource = if (chat.network == NetworkKind.MATRIX) {
-                { listScope.launch { source = viewModel.eventSource(event) } }
-            } else {
-                null
-            },
-            onRetry = if (event.sendState is SendState.Failed) { { viewModel.retry(event) } } else null,
-            // A failed message, or the user's own one still sending ("Delete": see TimelineViewModel.discard).
-            onDiscard = if (event.sendState is SendState.Failed || (event.isOwn && event.sendState == SendState.Sending)) {
-                { viewModel.discard(event) }
-            } else {
-                null
-            },
-            isStarred = event.eventId in state.starred,
-            onStar = { viewModel.star(event, chatName) },
-            onDeleteForMe = { viewModel.deleteForMe(event) },
-            onReplyPrivately = if (!isDirect && !event.isOwn && threadRoot == null) {
-                { replyPrivately(sheetApp, chat, event) }
-            } else {
-                null
-            },
-            // Own messages (who got and read them); on Matrix also others' in groups (who read them).
-            onInfo = if (event.isOwn || (chat.network == NetworkKind.MATRIX && !isDirect)) {
-                { infoFor = event }
-            } else {
-                null
-            },
         )
+    }
+    deleting?.let { event -> DeleteMessageDialog(onDismiss = { deleting = null }, onDelete = { viewModel.delete(event) }) }
+    reactingTo?.let { event ->
+        EmojiPickerDialog(onDismiss = { reactingTo = null }, packs = imagePacks, accountId = chat.accountId) { emoji ->
+            reactingTo = null
+            viewModel.toggleReaction(event, emoji)
+            viewModel.cancelReply()
+        }
+    }
+    // The composer's message commands: run as the chosen message's menu would.
+    val commandTarget = remember(state.rows, state.keyboardTarget, state.replyTo) { viewModel.targetEvent() ?: state.replyTo }
+    val commandActions = commandTarget?.let { actionsOf(it) }.orEmpty()
+    val commandsNow by rememberUpdatedState(Triple(commandTarget, commandActions, state))
+    LaunchedEffect(listRequests) {
+        listRequests.commands.collect { request ->
+            val (target, actions, now) = commandsNow
+            if (target == null) {
+                viewModel.notice(Res.string.command_message_none.with())
+                return@collect
+            }
+            if (request.command == MessageCommand.React) {
+                reactingTo = target
+                return@collect
+            }
+            // /pin on a pinned message (and the like) changes nothing.
+            val already = when (request.command) {
+                MessageCommand.Pin -> now.pinned.any { it.eventId == target.eventId }
+                MessageCommand.Star -> target.eventId in now.starred
+                else -> null
+            }
+            val action = actions.firstOrNull { it.command == request.command }
+            when {
+                action == null -> viewModel.notice(Res.string.command_message_cant.with())
+                request.wants != null && already == request.wants -> viewModel.notice(Res.string.command_message_unchanged.with())
+                else -> {
+                    action.run()
+                    // Done with it (a reply stays, for /reply-like commands there are none).
+                    if (request.command != MessageCommand.Edit) viewModel.clearTarget()
+                }
+            }
+        }
     }
     TranslationSheet()
     infoFor?.let { event ->
@@ -925,9 +1070,13 @@ private fun TimelineList(
 
     var highlighted by remember { mutableStateOf<String?>(null) }
     val app = LocalApp.current
-    val scrollToEvent: (String) -> Unit = { eventId ->
+    // The rows as they are when a callback runs. The callbacks below go to every bubble: made once
+    // per chat (reading the rows through this), so a timeline update doesn't make new ones, which
+    // would recompose every bubble on screen instead of just the changed ones.
+    val rowsNow by rememberUpdatedState(newestFirst)
+    val scrollToEvent: (String) -> Unit = remember(chat, listState, scope, app) { { eventId ->
         // A photo of a gallery: the gallery.
-        val index = newestFirst.indexOfFirst { it.shows(eventId) }
+        val index = rowsNow.indexOfFirst { it.shows(eventId) }
         if (index >= 0) {
             scope.launch {
                 listState.animateScrollToItem(index, -listState.layoutInfo.viewportSize.height / 3)
@@ -939,13 +1088,13 @@ private fun TimelineList(
             // Not loaded yet (further back): load older messages until it is (below).
             app.pendingFocus.value = chat to eventId
         }
-    }
+    } }
     // Messages whose quote was tapped, most recent last: the down button goes back to them
     // (before the newest message), as in WhatsApp.
     val quoteReturns = remember(chat) { mutableStateListOf<String>() }
     // A quote: the message it quotes, here or (WhatsApp's "Reply privately") in its group.
     // [origin]: the message the quote is in.
-    val openQuote: (ReplyPreview, String?) -> Unit = { reply, origin ->
+    val openQuote: (ReplyPreview, String?) -> Unit = remember(chat, app, quoteReturns, scrollToEvent) { { reply, origin ->
         val group = reply.fromChat
         if (group != null && chat.network == NetworkKind.WHATS_APP) {
             val groupChat = ChatRef(chat.accountId, NetworkKind.WHATS_APP, group.id)
@@ -958,7 +1107,7 @@ private fun TimelineList(
             }
             scrollToEvent(reply.eventId)
         }
-    }
+    } }
 
     // Opened from a search result (or a quote further back): load older messages until it is
     // there, then scroll to it.
@@ -1121,7 +1270,8 @@ private fun TimelineList(
                     when (row) {
                         is TimelineRow.Bubble -> Box(
                             Modifier.highlight(
-                                row.event.eventId == highlighted || (row.event.eventId != null && row.event.eventId in state.selected),
+                                row.event.eventId == highlighted || row.key == state.keyboardTarget ||
+                                    (row.event.eventId != null && row.event.eventId in state.selected),
                             ),
                         ) {
                             MessageBubble(
@@ -1154,7 +1304,8 @@ private fun TimelineList(
                         // Selected (or jumped to) as one message, like a bubble.
                         is TimelineRow.Gallery -> Box(
                             Modifier.highlight(
-                                row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) },
+                                row.key == state.keyboardTarget ||
+                                    row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) },
                             ),
                         ) {
                             GalleryRow(
@@ -1441,23 +1592,34 @@ private fun MessageBubble(
             }
             // The desktop: actions show over the message the mouse is on.
             val hoverable = LocalApp.current.platform.mouseAndKeyboard
+            val touch = LocalApp.current.platform.touch
             val hover = remember { MutableInteractionSource() }
             val hovered by hover.collectIsHoveredAsState()
             var focused by remember { mutableStateOf(false) }
+            // Focus shows the actions only when it came from the keyboard (Tab): a click on one
+            // of them focuses it too, which would keep them up after the mouse left.
+            val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+            // Once one is used, the actions go until the mouse (or focus) comes to the message again.
+            var used by remember { mutableStateOf(false) }
+            LaunchedEffect(hovered, focused) { if (!hovered && !focused) used = false }
+            // The desktop: a double click on a message replies to it (not while selecting, where
+            // clicks must not wait to see whether a second follows).
+            val onDoubleClick: (() -> Unit)? =
+                if (hoverable && !selecting && event.canReply && event.eventId != null) ({ onReply(event) }) else null
             // The message's touch area: the bubble and the gutter beside it on its open side, so a
             // short message can be swiped, pressed or selected from next to it too. The desktop's
             // actions show beside it there while the mouse is on it.
             BubbleWithHoverBar(
                 own = own,
                 gutter = BUBBLE_GUTTER,
-                bar = if (hoverable && (hovered || focused) && !selecting) {
+                bar = if (hoverable && (hovered || (focused && keyboard)) && !used && !selecting) {
                     {
                         MessageHoverBar(
                             event,
                             canReply = event.canReply && event.eventId != null,
-                            onReact = { onToggleReaction(event, it) },
-                            onReply = { onReply(event) },
-                            onMore = { onLongPress(event) },
+                            onReact = { used = true; onToggleReaction(event, it) },
+                            onReply = { used = true; onReply(event) },
+                            onMore = { used = true; onLongPress(event) },
                         )
                     }
                 } else {
@@ -1472,6 +1634,7 @@ private fun MessageBubble(
                         indication = null,
                         onClick = onPress,
                         onLongClick = if (hoverable) null else onHold,
+                        onDoubleClick = onDoubleClick,
                     ),
             ) {
                 Surface(
@@ -1480,7 +1643,7 @@ private fun MessageBubble(
                     contentColor = if (bigEmoji > 0) colors.onSurface else onContainer,
                     modifier = Modifier
                         .widthIn(max = 520.dp)
-                        .combinedClickable(onClick = onPress, onLongClick = if (hoverable) null else onHold),
+                        .combinedClickable(onClick = onPress, onLongClick = if (!touch) null else onHold, onDoubleClick = onDoubleClick),
                 ) {
                     CompositionLocalProvider(LocalMessageGestures provides gestures) {
                         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp)) {
@@ -1940,8 +2103,24 @@ private fun Composer(
     onKeyboardImage: (String) -> Unit = {},
     /** Files or a picture pasted from the clipboard (desktop), to send like attached ones. */
     onPasteFiles: (List<String>) -> Unit = {},
-    /** ↑ in the empty field (desktop): edit the user's last message; false if there's none. */
-    onEditLast: () -> Boolean = { false },
+    /**
+     * The message the keyboard is on (↑ past the start of the text), shown above the field: the
+     * reply too when it can be replied to.
+     */
+    target: TimelineEvent? = null,
+    /** Moves the keyboard to the message above (-1) or below (1); false if nothing changed. */
+    onWalk: (Int) -> Boolean = { false },
+    /** The highlighted message's actions (Enter in an empty field, Shift+F10, the Menu key). */
+    onTargetMenu: () -> Unit = {},
+    /** Scrolls the messages a page up (-1) or down (1). */
+    onPage: (Int) -> Unit = {},
+    /**
+     * A command for the chosen message (`/pin`, …; [Slash.Message]): run it, `true` if it went
+     * ahead (the field then empties).
+     */
+    onMessageCommand: (MessageCommand, wants: Boolean?) -> Boolean = { _, _ -> false },
+    /** `/edit` with a new text: the chosen message gets it now; `true` if it could. */
+    onEditTo: (ComposedMessage) -> Boolean = { false },
     /** Formatting is written WhatsApp's way (else Matrix HTML). */
     whatsApp: Boolean = false,
     /** Show the formatting bar under the field. */
@@ -1967,7 +2146,7 @@ private fun Composer(
     val drafts = LocalApp.current.drafts
     // Settings › Chats › Enter sends.
     val enterSends = (LocalApp.current).prefs.prefs
-        .collectAsStateWithLifecycle().value.enterSends
+        .collectAsStateWithLifecycle().value.enterSends.sends(LocalApp.current.platform.hardwareKeyboard)
     // The chat's draft, kept as it's typed (with its formatting).
     val editor = rememberSaveable(draftKey, saver = RichComposerSaver) {
         RichTextState().apply { loadDraft(drafts, draftKey) }
@@ -2095,7 +2274,9 @@ private fun Composer(
     // The suggestions showing (commands, people, or rooms and emoji), in their order: a hardware
     // keyboard's ↑ and ↓ go through them, Enter or Tab picks the highlighted one (shown so with a
     // mouse and keyboard; on a phone with a keyboard it's the first, as before).
-    val commandMatches = commandQuery?.let { matchingCommands(it, whatsApp) }.orEmpty()
+    // With a message chosen (↑, or a reply), its commands come first.
+    val onMessage = target != null || replyTo != null
+    val commandMatches = commandQuery?.let { matchingCommands(it, whatsApp, onMessage) }.orEmpty()
     val everyone = mentionQuery?.let { everyoneMention(it, whatsApp, isDirect) }
     val picks: List<(() -> Unit)?> = when {
         commandMatches.isNotEmpty() -> commandMatches.map { spec ->
@@ -2111,7 +2292,7 @@ private fun Composer(
     }
     var highlighted by remember(beforeCursor) { mutableIntStateOf(0) }
     val highlight = highlighted.coerceIn(0, (picks.size - 1).coerceAtLeast(0))
-    val shownHighlight = highlight.takeIf { LocalApp.current.platform.mouseAndKeyboard }
+    val shownHighlight = highlight.takeIf { LocalApp.current.platform.hardwareKeyboard }
     var showHelp by remember { mutableStateOf(false) }
     if (showHelp) CommandHelpDialog(whatsApp, onDismiss = { showHelp = false })
     val services = LocalApp.current
@@ -2151,9 +2332,9 @@ private fun Composer(
         }
     }
     val focus = remember { FocusRequester() }
-    // The desktop: the field has the cursor as soon as the chat opens (from the list, search or a
-    // shortcut), so typing goes straight into it.
-    if (LocalApp.current.platform.mouseAndKeyboard) {
+    // With a hardware keyboard: the field has the cursor as soon as the chat opens (from the list,
+    // search or a shortcut), so typing goes straight into it.
+    if (LocalApp.current.platform.hardwareKeyboard) {
         LaunchedEffect(draftKey) { runCatching { focus.requestFocus() } }
     }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -2239,6 +2420,12 @@ private fun Composer(
                 }
                 else -> commandScope.launch { if (onCommand(slash.action)) clear() }
             }
+            // "/edit new text": the chosen message gets it at once.
+            is Slash.Message if slash.command == MessageCommand.Edit && slash.args.isNotBlank() -> {
+                load { removeTextRange(TextRange(0, slash.length.coerceAtMost(annotatedString.text.length))) }
+                if (onEditTo(composeMessage(editor, whatsApp, mentions, null))) clear()
+            }
+            is Slash.Message -> if (onMessageCommand(slash.command, slash.wants)) clear()
             // Admin-only group: nothing goes out, and the text stays.
             is Slash.Send if onlyAdmins -> onNotice(Res.string.composer_only_admins.with())
             Slash.None if onlyAdmins -> onNotice(Res.string.composer_only_admins.with())
@@ -2293,6 +2480,8 @@ private fun Composer(
     Column(
         Modifier
             .fillMaxWidth()
+            // F6's last stop: the message box.
+            .focusRegion(2, target = focus)
             // Opaque, so messages scrolled underneath don't show through the floating field.
             .background(colors.background)
             .windowInsetsPadding(insets)
@@ -2309,7 +2498,7 @@ private fun Composer(
             )
         }
         if (commandQuery != null) {
-            CommandSuggestions(commandQuery, whatsApp, highlighted = shownHighlight) { spec ->
+            CommandSuggestions(commandQuery, whatsApp, highlighted = shownHighlight, onMessage = onMessage) { spec ->
                 editor.replaceTextRange(TextRange(0, beforeCursor.length), "/${spec.command} ")
             }
         }
@@ -2328,8 +2517,10 @@ private fun Composer(
             )
         }
         ReferenceSuggestionList(references, beforeCursor, accountId, onPick = pickReference, highlighted = shownHighlight)
-        AnimatedVisibility(visible = replyTo != null) {
-            replyTo?.let { ReplyBar(it, onCancelReply) }
+        // A highlighted message that can't be replied to shows the same bar, as "selected".
+        val barEvent = replyTo ?: target
+        AnimatedVisibility(visible = barEvent != null) {
+            barEvent?.let { ReplyBar(it, onCancelReply, selected = replyTo == null, walking = target != null) }
         }
         AnimatedVisibility(visible = editing != null) {
             editing?.let { EditBar(onCancelEdit) }
@@ -2404,17 +2595,23 @@ private fun Composer(
                                 onMove = { step -> highlighted = (highlight + step).mod(picks.size) },
                                 onPick = { picks.getOrNull(highlight)?.invoke() },
                             )
-                            .sendOnEnter(enterSends, onNewLine = { editor.insertAtCursor("\n") }, onSend = send)
-                            .pasteFiles(onPasteFiles)
-                            // Esc drops the reply or edit; ↑ in an empty field edits the last message.
+                            // Esc drops the highlight, reply or edit; ↑ past the text goes through the
+                            // messages above.
                             .composerKeys(
                                 onEscape = when {
                                     editing != null -> onCancelEdit
-                                    replyTo != null -> onCancelReply
+                                    replyTo != null || target != null -> onCancelReply
                                     else -> null
                                 },
-                                onEditLast = onEditLast.takeIf { fieldText.isEmpty() && editing == null },
+                                onWalk = onWalk.takeIf { editing == null },
+                                walking = target != null,
+                                atStart = { editor.annotatedString.text.isEmpty() || (editor.selection.collapsed && editor.selection.start == 0) },
+                                empty = { editor.annotatedString.text.isBlank() },
+                                onMenu = onTargetMenu,
+                                onPage = onPage,
                             )
+                            .sendOnEnter(enterSends, onNewLine = { editor.insertAtCursor("\n") }, onSend = send)
+                            .pasteFiles(onPasteFiles)
                             // Bold, italic, … over selected text.
                             .formattingMenu(editor, formatLabels),
                         decorationBox = { field ->
@@ -2696,7 +2893,14 @@ private fun EditBar(onCancel: () -> Unit) {
 
 /** "Replying to …" above the composer, with the quoted text and a way to cancel. */
 @Composable
-private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
+private fun ReplyBar(
+    replyTo: TimelineEvent,
+    onCancel: () -> Unit,
+    /** Highlighted with the keyboard, but not a reply (it can't be replied to). */
+    selected: Boolean = false,
+    /** Chosen with the keyboard: how to go on is shown, and read out by screen readers. */
+    walking: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val name = if (replyTo.isOwn) stringResource(Res.string.timeline_you) else replyTo.senderName ?: replyTo.senderId
     Row(
@@ -2709,13 +2913,26 @@ private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
             .height(IntrinsicSize.Min),
     ) {
         Box(Modifier.width(4.dp).fillMaxHeight().background(colors.primary))
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Text(
-                stringResource(Res.string.timeline_replying_to, name),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.primary,
-                maxLines = 1,
-            )
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .then(if (walking) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (selected) stringResource(Res.string.composer_selected, name) else stringResource(Res.string.timeline_replying_to, name),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (walking) {
+                    Spacer(Modifier.weight(1f))
+                    WalkKeys()
+                }
+            }
             Text(
                 eventContentText(replyTo.content),
                 style = MaterialTheme.typography.bodySmall,
@@ -2731,11 +2948,60 @@ private fun ReplyBar(replyTo: TimelineEvent, onCancel: () -> Unit) {
 }
 
 
+/**
+ * The keys for going on from a message chosen with the keyboard, as small muted keycaps (↑↓, ↵,
+ * Esc) beside the bar's title; the sentence saying what they do shows on hover, and is what
+ * screen readers read.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WalkKeys() {
+    val hint = stringResource(Res.string.composer_walk_hint)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    val edge = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        state = rememberTooltipState(),
+        tooltip = { PlainTooltip { Text(hint) } },
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 8.dp).clearAndSetSemantics { contentDescription = hint },
+        ) {
+            listOf("↑↓", "↵", "Esc").forEach { key ->
+                Text(
+                    key,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = muted,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .border(1.dp, edge, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp),
+                )
+            }
+        }
+    }
+}
+
 /** How long typing pauses before the draft is kept. */
 private const val DRAFT_SAVE_DELAY_MS = 500L
 
 /** How long a message scrolled to stays highlighted. */
 private const val HIGHLIGHT_MS = 1600L
+
+/** How much of the list Page Up and Page Down scroll. */
+private const val PAGE_FRACTION = 0.85f
+
+/** What the composer's keys ask of the message list beside it (Page Up/Down, a message's actions). */
+internal class ListRequests {
+    val pages = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val menus = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val commands = kotlinx.coroutines.flow.MutableSharedFlow<MessageRequest>(extraBufferCapacity = 4)
+}
+
+/** A command typed for the chosen message ([Slash.Message]), for the list to run. */
+internal data class MessageRequest(val command: MessageCommand, val wants: Boolean?)
 
 /** At most this many pages of older messages load to reach the first unread one. */
 private const val MAX_UNREAD_PAGES = 8

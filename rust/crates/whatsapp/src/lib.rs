@@ -124,6 +124,12 @@ pub trait WhatsAppLinkListener: Send + Sync {
 /// lot at once).
 const CHAT_LIST_DEBOUNCE: Duration = Duration::from_millis(250);
 
+/// How often the full lists of groups and channels are fetched again (after a connect).
+const RESYNC_EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+/// When the groups (and the channels) were last fetched in full, in ms (the store's meta).
+const META_GROUPS_SYNCED_MS: &str = "groups_synced_ms";
+const META_CHANNELS_SYNCED_MS: &str = "channels_synced_ms";
+
 /// The longest member tag WhatsApp phones accept.
 const MAX_MEMBER_LABEL_CHARS: usize = 30;
 
@@ -272,6 +278,8 @@ pub struct WhatsAppNetwork {
     own_id: StdMutex<Option<String>>,
     /// Groups whose name we already tried to fetch in this session.
     named_groups: StdMutex<HashSet<String>>,
+    /// The work done after connecting is running ([`Self::after_connect`]).
+    after_connect_running: AtomicBool,
     history: mpsc::UnboundedSender<Arc<Event>>,
     /// New messages to notify.
     incoming: tokio::sync::broadcast::Sender<estuary_base::api::types::IncomingMessage>,
@@ -371,6 +379,7 @@ impl WhatsAppNetwork {
             signing_out: AtomicBool::new(false),
             own_id: StdMutex::new(None),
             named_groups: StdMutex::new(HashSet::new()),
+            after_connect_running: AtomicBool::new(false),
             history: history_tx,
             incoming: tokio::sync::broadcast::channel(64).0,
             reactions: tokio::sync::broadcast::channel(32).0,
@@ -765,21 +774,7 @@ impl WhatsAppNetwork {
                     warn!("cannot set WhatsApp presence: {e}");
                 }
                 self.finish_link().await;
-                let this = self.clone();
-                runtime::handle().spawn(async move {
-                    // Messages deleted while being sent that went out while we were offline.
-                    this.revoke_pending().await;
-                    this.sync_groups().await;
-                    this.learn_phone_numbers().await;
-                    this.sync_mutes_once().await;
-                    this.repair_names_once().await;
-                    this.repair_media_flags_once().await;
-                    this.refresh_default_timer().await;
-                    // Channels followed or unfollowed elsewhere (with WhatsApp Channels on).
-                    if let Err(e) = this.sync_channels().await {
-                        warn!("cannot sync WhatsApp channels: {e}");
-                    }
-                });
+                self.after_connect();
             }
             Event::Disconnected(_) => self.set_connection(ConnectionState::Connecting),
             Event::PairingQrCode(qr) => {
@@ -1840,15 +1835,70 @@ impl WhatsAppNetwork {
     /// Refreshes the groups we're in from the server: names, communities and which community
     /// each group belongs to (WhatsApp's list of them), then their members and timers (their
     /// details, in one batch).
-    async fn sync_groups(&self) {
-        let Some(client) = self.client_opt() else {
+    /// What's done after each connect, in the background: one run at a time (a reconnect while
+    /// it runs, as when the phone moves from Wi-Fi to mobile data, doesn't start another). The
+    /// full lists of groups and channels are fetched again only every [`RESYNC_EVERY`]: changes
+    /// to them arrive as they happen (while offline too, once connected), and each fetch is every
+    /// group's details and members.
+    fn after_connect(self: &Arc<Self>) {
+        if self.after_connect_running.swap(true, Ordering::AcqRel) {
             return;
+        }
+        let this = self.clone();
+        runtime::handle().spawn(async move {
+            // Cleared however this ends.
+            struct Running<'a>(&'a AtomicBool);
+            impl Drop for Running<'_> {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _running = Running(&this.after_connect_running);
+            // Messages deleted while being sent that went out while we were offline.
+            this.revoke_pending().await;
+            if this.due(META_GROUPS_SYNCED_MS).await && this.sync_groups().await {
+                this.ran(META_GROUPS_SYNCED_MS).await;
+            }
+            this.learn_phone_numbers().await;
+            this.sync_mutes_once().await;
+            this.repair_names_once().await;
+            this.repair_media_flags_once().await;
+            this.refresh_default_timer().await;
+            // Channels followed or unfollowed elsewhere (with WhatsApp Channels on).
+            if this.due(META_CHANNELS_SYNCED_MS).await {
+                match this.sync_channels().await {
+                    Ok(()) => this.ran(META_CHANNELS_SYNCED_MS).await,
+                    Err(e) => warn!("cannot sync WhatsApp channels: {e}"),
+                }
+            }
+        });
+    }
+
+    /// Whether the work kept under `key` (when it last ran, in ms) last ran over
+    /// [`RESYNC_EVERY`] ago, or never.
+    async fn due(&self, key: &'static str) -> bool {
+        let last = self.store.meta(key).await.ok().flatten().and_then(|v| v.parse::<i64>().ok());
+        let every = i64::try_from(RESYNC_EVERY.as_millis()).unwrap_or(i64::MAX);
+        last.is_none_or(|last| chrono::Utc::now().timestamp_millis().saturating_sub(last) >= every)
+    }
+
+    /// Notes that the work kept under `key` ran now.
+    async fn ran(&self, key: &'static str) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Err(e) = self.store.set_meta(key, now.to_string()).await {
+            warn!("cannot store when WhatsApp's lists were fetched: {e}");
+        }
+    }
+
+    async fn sync_groups(&self) -> bool {
+        let Some(client) = self.client_opt() else {
+            return false;
         };
         let overviews = match client.groups().list_participating().await {
             Ok(overviews) => overviews,
             Err(e) => {
                 warn!("cannot fetch WhatsApp groups: {e}");
-                return;
+                return false;
             }
         };
         let ids: Vec<Jid> = overviews.iter().map(|group| group.id.clone()).collect();
@@ -1974,6 +2024,7 @@ impl WhatsAppNetwork {
         if let Err(e) = self.store.set_groups(groups).await {
             warn!("cannot store WhatsApp groups: {e}");
         }
+        true
     }
 
     /// Looks up the phone number of everyone we only know by LID in whatsapp-rust's LID map
@@ -4734,7 +4785,11 @@ async fn import_history(
     }
 }
 
-/// Keeps `tx` equal to the stored chat list, rebuilt (debounced) whenever the store changes.
+/// Keeps `tx` equal to the stored chat list. It's read whole at first, after a change that may
+/// touch every chat (`""`: groups, names, the phonebook, Channels turned on or off) and after missed
+/// changes; otherwise only the chats that changed are read again. One message in a big group
+/// brings hundreds of receipts, each a change of that chat: reading every chat for each made such
+/// a burst cost seconds of work. A list that didn't change isn't sent again.
 async fn mirror_chats(
     store: MessageStore,
     account_id: Arc<str>,
@@ -4744,26 +4799,15 @@ async fn mirror_chats(
     use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
     let mut changes = store.changes();
+    // The chats as last sent, by id; `None`: read them all.
+    let mut known: Option<HashMap<String, ChatSummary>> = None;
+    let mut changed: HashSet<Arc<str>> = HashSet::new();
     loop {
-        // All chats: the inbox index pages them for the UI.
-        match store.chats(usize::MAX).await {
-            Ok(rows) => {
-                // Previews show mentions by name too.
-                let wanted = mentions::wanted(
-                    rows.iter()
-                        .filter_map(|row| row.latest.as_ref().map(|m| &m.body)),
-                );
-                let names = mentions::names_for(&store, wanted).await;
-                tx.send_replace(Some(
-                    rows.into_iter()
-                        .map(|row| chat_summary_named(&account_id, row, &names))
-                        .collect(),
-                ));
-            }
-            Err(e) => warn!("cannot load WhatsApp chats: {e}"),
-        }
+        // Communities aren't chats; their list (a few) is read each time.
+        let mut communities = HashSet::new();
         match store.communities().await {
             Ok(rows) => {
+                communities = rows.iter().map(|community| community.jid.clone()).collect();
                 spaces_tx.send_replace(Some(
                     rows.into_iter()
                         .map(|community| NetworkSpace {
@@ -4781,13 +4825,106 @@ async fn mirror_chats(
             }
             Err(e) => warn!("cannot load WhatsApp communities: {e}"),
         }
-        if let Err(RecvError::Closed) = changes.recv().await {
-            return;
+        if changed.contains("") {
+            known = None;
+        }
+        match known.as_mut() {
+            None => match store.chats(usize::MAX).await {
+                // All chats: the inbox index pages them for the UI.
+                Ok(rows) => {
+                    let summaries = summaries_named(&store, &account_id, rows).await;
+                    known = Some(
+                        summaries
+                            .iter()
+                            .map(|summary| (summary.chat.id.clone(), summary.clone()))
+                            .collect(),
+                    );
+                    tx.send_replace(Some(summaries));
+                }
+                Err(e) => warn!("cannot load WhatsApp chats: {e}"),
+            },
+            Some(chats) => {
+                let mut rows = Vec::new();
+                let mut gone = Vec::new();
+                let mut failed = false;
+                for jid in changed.drain() {
+                    match store.chat(&jid).await {
+                        // As `MessageStore::chats` lists them.
+                        Ok(Some(row))
+                            if !communities.contains(&row.jid)
+                                && (!row.is_channel || updates::channels_on()) =>
+                        {
+                            rows.push(row);
+                        }
+                        Ok(_) => gone.push(jid),
+                        Err(e) => {
+                            warn!("cannot load a WhatsApp chat: {e}");
+                            failed = true;
+                        }
+                    }
+                }
+                let mut updated = false;
+                for summary in summaries_named(&store, &account_id, rows).await {
+                    if chats.get(&summary.chat.id) != Some(&summary) {
+                        chats.insert(summary.chat.id.clone(), summary);
+                        updated = true;
+                    }
+                }
+                for jid in gone {
+                    updated |= chats.remove(&*jid).is_some();
+                }
+                if updated {
+                    let mut list: Vec<ChatSummary> = chats.values().cloned().collect();
+                    // Most recently active first, as the store lists them.
+                    list.sort_by(|a, b| {
+                        b.last_activity_ms
+                            .cmp(&a.last_activity_ms)
+                            .then_with(|| a.chat.id.cmp(&b.chat.id))
+                    });
+                    tx.send_replace(Some(list));
+                }
+                if failed {
+                    known = None;
+                }
+            }
+        }
+        changed.clear();
+        match changes.recv().await {
+            Ok(chat) => {
+                changed.insert(chat);
+            }
+            Err(RecvError::Lagged(_)) => {
+                changed.insert(Arc::from(""));
+            }
+            Err(RecvError::Closed) => return,
         }
         tokio::time::sleep(CHAT_LIST_DEBOUNCE).await;
-        while !matches!(
-            changes.try_recv(),
-            Err(TryRecvError::Empty | TryRecvError::Closed)
-        ) {}
+        loop {
+            match changes.try_recv() {
+                Ok(chat) => {
+                    changed.insert(chat);
+                }
+                Err(TryRecvError::Lagged(_)) => {
+                    changed.insert(Arc::from(""));
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
     }
+}
+
+/// The chat list's rows for `rows`, the previews' mentions shown by name.
+async fn summaries_named(
+    store: &MessageStore,
+    account_id: &Arc<str>,
+    rows: Vec<ChatRow>,
+) -> Vec<ChatSummary> {
+    let wanted = mentions::wanted(
+        rows.iter()
+            .filter_map(|row| row.latest.as_ref().map(|m| &m.body)),
+    );
+    let names = mentions::names_for(store, wanted).await;
+    rows.into_iter()
+        .map(|row| chat_summary_named(account_id, row, &names))
+        .collect()
 }

@@ -1,6 +1,14 @@
 package chat.estuary.ui.emoji
 
 import chat.estuary.ui.common.onSecondaryClick
+import chat.estuary.ui.common.arrowKeysMoveFocus
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import chat.estuary.platform.canShowEmoji
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
@@ -186,8 +194,17 @@ private const val SEARCH_DELAY_MS = 200L
  * its own text, so typing (and swipe-typing) never waits for the results.
  */
 @Composable
-fun EmojiSearchField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier, onFocusChange: (Boolean) -> Unit = {}) {
+fun EmojiSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onFocusChange: (Boolean) -> Unit = {},
+    /** A hardware keyboard's Enter: the first result (else nothing). */
+    onSubmit: (() -> Unit)? = null,
+) {
     val state = rememberTextFieldState(query)
+    val focusManager = LocalFocusManager.current
+    val currentOnSubmit by rememberUpdatedState(onSubmit)
     val currentOnQueryChange by rememberUpdatedState(onQueryChange)
     LaunchedEffect(state) {
         snapshotFlow { state.text.toString() }.collectLatest { text ->
@@ -208,7 +225,16 @@ fun EmojiSearchField(query: String, onQueryChange: (String) -> Unit, modifier: M
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
-            .onFocusChanged { onFocusChange(it.isFocused) },
+            .onFocusChanged { onFocusChange(it.isFocused) }
+            // A hardware keyboard: Enter picks the first result, ↓ goes down into the emoji.
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Enter, Key.NumPadEnter -> currentOnSubmit?.let { it(); true } ?: false
+                    Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                    else -> false
+                }
+            },
         decorator = { field ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -399,7 +425,13 @@ fun EmojiGrid(
         chosen[item.emoji] ?: saved[item.emoji] ?: tonedOf.getOrPut(item) { toned(item, tone) ?: item.emoji }
     }
     Column(modifier) {
-        if (query == null) EmojiSearchField(ownQuery, { ownQuery = it })
+        if (query == null) {
+            EmojiSearchField(
+                ownQuery,
+                { ownQuery = it },
+                onSubmit = { found?.firstOrNull()?.let { pick(shownOf(it)) } },
+            )
+        }
         if (search.isNotEmpty()) {
             // Search results instead of the categories.
             val results = found.orEmpty()
@@ -413,7 +445,7 @@ fun EmojiGrid(
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(44.dp),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).arrowKeysMoveFocus(),
             ) {
                 itemsIndexed(results, key = { i, _ -> "s$i" }, contentType = { _, _ -> "emoji" }) { _, item ->
                     EmojiCell(
@@ -448,7 +480,7 @@ fun EmojiGrid(
             columns = GridCells.Adaptive(44.dp),
             state = grid,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).arrowKeysMoveFocus(),
         ) {
             fun title(key: String, name: StringResource) = item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
                 Text(
@@ -512,6 +544,7 @@ private fun EmojiCell(
     var choosing by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val touch = LocalApp.current.platform.touch
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -526,7 +559,7 @@ private fun EmojiCell(
                 } else {
                     null
                 },
-                onLongClickLabel = if (!desktop && variants.isNotEmpty()) versions else null,
+                onLongClickLabel = if (touch && variants.isNotEmpty()) versions else null,
             )
             .semantics { contentDescription = emoji },
     ) {

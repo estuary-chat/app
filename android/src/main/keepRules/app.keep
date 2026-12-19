@@ -11,7 +11,8 @@
 -keeppackagenames kotlin.**
 
 # From rustls-platform-verifier's own rules (its class keep rules are in bindings/consumer-rules.pro,
-# next to our copy of its Kotlin half). -dontobfuscate was in them too, and the app's release builds
-# have relied on it since (keep it until obfuscation is checked separately).
+# next to our copy of its Kotlin half). Its -dontobfuscate is left out: the classes the core reaches
+# over JNI are kept by name there, and Google Play wants at least a quarter of the code obfuscated
+# (it read 0% while that line was here). Line numbers stay for readable crash traces; Play gets the
+# mapping from the bundle.
 -keepattributes SourceFile,LineNumberTable
--dontobfuscate

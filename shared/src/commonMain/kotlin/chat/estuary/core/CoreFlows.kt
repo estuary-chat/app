@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
@@ -146,9 +147,13 @@ fun EstuaryCore.chatTypingFlow(): Flow<Map<ChatRef, List<String>>> = callbackFlo
             publish()
         }
     })
+    // Wakes only while someone is typing: when the oldest state lapses (a little after, so it
+    // surely has), then for the next one. Nobody typing, no timer.
     val lapse = launch {
-        while (true) {
-            kotlinx.coroutines.delay(5_000)
+        typing.collectLatest { all ->
+            if (all.isEmpty()) return@collectLatest
+            val oldest = all.values.minOf { it.second }
+            kotlinx.coroutines.delay((oldest + TYPING_LAPSE_MS - elapsedRealtimeMillis()).coerceAtLeast(0) + 50)
             publish()
         }
     }

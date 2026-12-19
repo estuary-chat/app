@@ -1,5 +1,15 @@
 package chat.estuary.ui.media
 
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import chat.estuary.app.LocalApp
@@ -132,8 +142,38 @@ fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -> Unit, a
     var bottomBarHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
+    // A keyboard: ← and → page, + − and 0 zoom, Esc closes.
+    val keyZoom = remember { MutableSharedFlow<Float>(extraBufferCapacity = 4) }
+    val keys = remember { FocusRequester() }
+    val pageScope = rememberCoroutineScope()
     FullScreenDialog(onDismissRequest = onDismiss, systemBarsShown = chrome) {
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 1f - dismissing.floatValue) }) {
+        LaunchedEffect(Unit) { runCatching { keys.requestFocus() } }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind { drawRect(Color.Black, alpha = 1f - dismissing.floatValue) }
+                .focusRequester(keys)
+                .focusable()
+                .onKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (event.key) {
+                        // The newest is page 0, on the right: older ones are to the left.
+                        Key.DirectionLeft, Key.DirectionRight -> {
+                            val to = pager.currentPage + if (event.key == Key.DirectionLeft) 1 else -1
+                            if (to in 0 until pager.pageCount) pageScope.launch { pager.animateScrollToPage(to) }
+                            true
+                        }
+                        Key.Plus, Key.Equals, Key.NumPadAdd -> keyZoom.tryEmit(KEY_ZOOM)
+                        Key.Minus, Key.NumPadSubtract -> keyZoom.tryEmit(1f / KEY_ZOOM)
+                        Key.Zero, Key.NumPad0 -> keyZoom.tryEmit(0f)
+                        Key.Escape -> {
+                            onDismiss()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+        ) {
             HorizontalPager(
                 state = pager,
                 // Page 0 (the newest) on the right: older ones are to the left.
@@ -149,6 +189,7 @@ fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -> Unit, a
                     ViewerPageContent(
                         page,
                         active = page.key == activeKey,
+                        keyZoom = keyZoom,
                         files = files,
                         onTap = { chrome = !chrome },
                         // A video's controls and the viewer's bars come and go together.
@@ -212,6 +253,7 @@ private fun ViewerPageContent(
     onDismiss: () -> Unit,
     onDismissProgress: (Float) -> Unit,
     bottomInset: Dp,
+    keyZoom: Flow<Float>? = null,
 ) {
     val item = page.item
     val media = item.media
@@ -233,6 +275,7 @@ private fun ViewerPageContent(
                 onTap = onTap,
                 onDismiss = onDismiss,
                 onDismissProgress = onDismissProgress,
+                keyZoom = keyZoom,
             )
             file != null && active -> VideoPlayer(
                 file,
@@ -320,3 +363,6 @@ private const val PRELOAD_PAGES = 5
 
 /** Gallery pages loaded one after another while still near the oldest (some have none to show). */
 private const val MAX_LOADS_IN_A_ROW = 3
+
+/** How much + and − zoom a picture. */
+private const val KEY_ZOOM = 1.5f

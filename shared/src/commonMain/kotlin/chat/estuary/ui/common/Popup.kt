@@ -62,7 +62,8 @@ fun AppPopup(
                 tonalElevation = 6.dp,
                 modifier = modifier.padding(24.dp).widthIn(min = 320.dp, max = 560.dp).heightIn(max = maxHeight),
             ) {
-                Column(scroll.padding(top = 20.dp, bottom = 12.dp), content = content)
+                // Opened from the keyboard, it answers to it at once (Tab, arrows in menus, Enter).
+                Column(scroll.padding(top = 20.dp, bottom = 12.dp).focusFirstWhenShown(), content = content)
             }
         }
         return

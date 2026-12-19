@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -47,11 +48,13 @@ fun RoundVideo(media: MediaInfo, accountId: String) {
     val video = rememberMedia(accountId, media.source, auto = auto)
     var sound by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
+    var onScreen by remember { mutableStateOf(false) }
     val file = video?.path
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(220.dp)
+            .onScreen { onScreen = it }
             .clip(CircleShape)
             .background(Color.Black)
             .mediaClickable {
@@ -66,13 +69,17 @@ fun RoundVideo(media: MediaInfo, accountId: String) {
             AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         if (file != null) {
-            InlinePlayer(
-                file,
-                sound = sound,
-                modifier = Modifier.fillMaxSize(),
-                onEnded = { sound = false },
-                onProgress = { progress = it },
-            )
+            // Muted, it plays only while on screen; with sound, until it ends or is muted.
+            if (onScreen || sound) {
+                InlinePlayer(
+                    file,
+                    sound = sound,
+                    modifier = Modifier.fillMaxSize(),
+                    onEnded = { sound = false },
+                    // The progress ring shows only with sound: no polling for it otherwise.
+                    onProgress = if (sound) { { progress = it } } else null,
+                )
+            }
             if (sound) {
                 CircularProgressIndicator(
                     progress = { progress },
@@ -126,12 +133,14 @@ fun GifVideo(media: MediaInfo, accountId: String, received: Boolean, aspect: Flo
     val thumbnail = rememberMedia(accountId, media.thumbnail)
     val video = rememberMedia(accountId, media.source, auto = auto)
     SaveToGalleryWhenDownloaded(video, accountId, media, received, "video/mp4")
+    var onScreen by remember { mutableStateOf(false) }
     val file = video?.path
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .width(260.dp)
             .aspectRatio(aspect)
+            .onScreen { onScreen = it }
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .mediaClickable { if (file != null) onOpen() else video?.start() },
@@ -140,7 +149,7 @@ fun GifVideo(media: MediaInfo, accountId: String, received: Boolean, aspect: Flo
             AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         if (file != null) {
-            InlinePlayer(file, sound = false, modifier = Modifier.fillMaxSize())
+            if (onScreen) InlinePlayer(file, sound = false, modifier = Modifier.fillMaxSize())
         } else {
             when (video?.state) {
                 MediaLoad.Idle -> Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
@@ -161,3 +170,12 @@ fun GifVideo(media: MediaInfo, accountId: String, received: Boolean, aspect: Flo
         )
     }
 }
+
+/**
+ * Whether this is (at least a quarter) on screen. GIFs and round video notes play only then: each
+ * playing one holds a video decoder and its buffers, and the timeline composes messages a screen
+ * ahead of where it's scrolled, so they'd otherwise all play unseen at once. Off screen, the
+ * still picture under the player shows.
+ */
+private fun Modifier.onScreen(onChange: (Boolean) -> Unit): Modifier =
+    onVisibilityChanged(minFractionVisible = 0.25f, callback = onChange)

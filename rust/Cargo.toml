@@ -112,7 +112,10 @@ nokhwa = { version = "=0.10.11", default-features = false }
 # webrtc-sys already builds with.
 cc = "=1.12.0"
 webrtc-sys-build = "=0.3.22"
-tracing = "=0.1.44"
+# Release builds log INFO and above only (core/src/logging.rs), so DEBUG and TRACE calls are left
+# out of them altogether: smaller and cheaper. `log` too: whatsapp-rust and others log through it.
+tracing = { version = "=0.1.44", features = ["release_max_level_info"] }
+log = { version = "=0.4.35", features = ["release_max_level_info"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std", "tracing-log"] }
 # Folding names for search (lowercase, no accents). (MIT OR Apache-2.0) AND Unicode-3.0.
 unicode-normalization = "=0.1.26"
@@ -184,3 +187,13 @@ debug = false
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
+
+# The desktop app's core (bindings/build.gradle.kts › cargoHostReleaseBuild): the release build
+# without debug info. Nothing strips it later on Linux (only Android's packaging does), so the
+# line tables went out in every DEB, RPM and AppImage: about 450 MB of the 570 MB library. The
+# symbol table stays: UniFFI reads an ELF library's bindings metadata from it (`strip = "symbols"`
+# would break the Kotlin bindings).
+[profile.desktop-release]
+inherits = "release"
+debug = false
+strip = "debuginfo"

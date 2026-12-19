@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-base"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-core"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1683,6 +1683,7 @@ dependencies = [
  "estuary-whatsapp",
  "futures-util",
  "jni 0.22.4",
+ "log",
  "matrix-sdk",
  "matrix-sdk-ui",
  "ogg",
@@ -1705,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-desktop-calls"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "cc",
  "cpal",
@@ -1718,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-ffi"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1727,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-matrix"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "estuary-base",
@@ -1749,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "estuary-whatsapp"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -6827,7 +6828,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "uniffi",
 ]

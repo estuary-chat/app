@@ -144,7 +144,7 @@ fun SendMediaDialog(
     val current = drafts.getOrNull(pager.currentPage)
     // The caption works like the composer: Enter sends (Settings › Preferences), ↑/↓ and Enter
     // pick a suggestion, and with a keyboard (the desktop) it has the focus from the start.
-    val enterSends = prefs.current.enterSends
+    val enterSends = prefs.current.enterSends.sends(LocalApp.current.platform.hardwareKeyboard)
     val send = { onSend(drafts.toList(), hd) }
     var picks by remember { mutableStateOf<List<() -> Unit>>(emptyList()) }
     var highlighted by remember { mutableIntStateOf(0) }

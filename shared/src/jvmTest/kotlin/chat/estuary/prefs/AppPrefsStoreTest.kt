@@ -7,6 +7,28 @@ import java.nio.file.Files
 
 class AppPrefsStoreTest {
 
+    /** "Enter sends" from before it had three choices. */
+    @Test
+    fun enterSendsFromTheOldSwitch() {
+        val dir = Files.createTempDirectory("estuary-prefs-test").toFile()
+        try {
+            fun stored(value: Boolean?) = PropertiesFileStore(dir.resolve("p${value}.properties")).apply {
+                if (value != null) edit { putBoolean("enter_sends", value) }
+            }
+            assertEquals(EnterSends.Always, AppPrefsStore(stored(true)).current.enterSends)
+            // Android: off was how it came.
+            assertEquals(EnterSends.Automatic, AppPrefsStore(stored(false)).current.enterSends)
+            // The desktop: off was a choice.
+            assertEquals(EnterSends.Never, AppPrefsStore(stored(false), enterSendsWasOff = EnterSends.Never).current.enterSends)
+            assertEquals(EnterSends.Automatic, AppPrefsStore(stored(null)).current.enterSends)
+            // Automatic sends only with a hardware keyboard.
+            assertEquals(true, EnterSends.Automatic.sends(hardwareKeyboard = true))
+            assertEquals(false, EnterSends.Automatic.sends(hardwareKeyboard = false))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun preferencesSurviveARestart() {
         val dir = Files.createTempDirectory("estuary-prefs-test").toFile()
@@ -15,7 +37,7 @@ class AppPrefsStoreTest {
             val first = AppPrefsStore(PropertiesFileStore(file))
             first.update {
                 it.copy(
-                    enterSends = !it.enterSends,
+                    enterSends = EnterSends.Never,
                     appLockDelaySeconds = 90,
                     wallpaperDim = 0.25f,
                     wallpaper = "#123456",

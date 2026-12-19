@@ -286,6 +286,12 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (id, viewer)
     ) WITHOUT ROWID;
 ",
+    r"
+    -- 0.7.2: when each disappearing message goes, indexed. The sweep that deletes them (every few
+    -- minutes) read every message's body to find them. Queries must use this same expression.
+    CREATE INDEX messages_by_expiry ON messages (json_extract(body, '$.expires_ms'))
+        WHERE json_extract(body, '$.expires_ms') IS NOT NULL;
+",
 ];
 
 /// The link preview a text message came with.
@@ -3068,8 +3074,9 @@ impl MessageStore {
                 let tx = conn.transaction()?;
                 let expired: Vec<(String, String)> = tx
                     .prepare(
+                        // messages_by_expiry: the same expression, and its condition.
                         "SELECT chat, id FROM messages
-                         WHERE instr(body, '\"expires_ms\"') > 0
+                         WHERE json_extract(body, '$.expires_ms') IS NOT NULL
                            AND json_extract(body, '$.expires_ms') <= ?1",
                     )?
                     .query_map([now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -3094,7 +3101,7 @@ impl MessageStore {
                 }
                 let next: Option<i64> = tx.query_row(
                     "SELECT MIN(json_extract(body, '$.expires_ms')) FROM messages
-                     WHERE instr(body, '\"expires_ms\"') > 0",
+                     WHERE json_extract(body, '$.expires_ms') IS NOT NULL",
                     [],
                     |r| r.get(0),
                 )?;

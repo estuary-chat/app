@@ -23,17 +23,25 @@ use estuary_base::api::types::{
 /// The account's record of which chat its cached files are from: `<file>\t<chat>` lines.
 pub(crate) const INDEX: &str = "chats.idx";
 
-/// Sources noted from timelines, `account \u{1f} source` → chat; forgotten all at once past this.
-const MAX_NOTED: usize = 50_000;
+/// Sources noted from timelines, by a hash of account and source → chat; forgotten all at once
+/// past this.
+const MAX_NOTED: usize = 20_000;
 
-static NOTED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+static NOTED: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Default::default);
 
-fn noted() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+fn noted() -> std::sync::MutexGuard<'static, HashMap<u64, String>> {
     NOTED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn noted_key(account: &str, source: &str) -> String {
-    format!("{account}\u{1f}{source}")
+/// A source's key in [`NOTED`]: a hash rather than the source itself (an encrypted Matrix file's
+/// source is JSON of half a kilobyte, its keys included, kept in memory for no reason). Only
+/// in memory, so the hasher's fixed keys are fine; a clash of 64-bit hashes only misfiles a file.
+fn noted_key(account: &str, source: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    account.hash(&mut hasher);
+    source.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Notes which chat the files of a timeline's new items are from.

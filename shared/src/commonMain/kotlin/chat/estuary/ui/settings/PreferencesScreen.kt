@@ -7,6 +7,7 @@ import org.jetbrains.compose.resources.StringResource
 import chat.estuary.resources.*
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.prefs.SwipeAction
+import chat.estuary.prefs.EnterSends
 import chat.estuary.prefs.WhatsAppCallOption
 import chat.estuary.prefs.whatsAppCallsInEstuary
 import chat.estuary.ui.inbox.swipeActionLabel
@@ -206,11 +207,22 @@ private fun reactionNotificationsLabel(choice: ReactionNotifications) = when (ch
 
 @Composable
 private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
-    SwitchRow(
+    val enterLabel: @Composable (EnterSends) -> String = {
+        stringResource(
+            when (it) {
+                EnterSends.Automatic -> Res.string.prefs_enter_sends_automatic
+                EnterSends.Always -> Res.string.prefs_enter_sends_always
+                EnterSends.Never -> Res.string.prefs_enter_sends_never
+            },
+        )
+    }
+    ChoiceRow(
         title = stringResource(Res.string.prefs_enter_sends),
-        summary = stringResource(Res.string.prefs_enter_sends_summary),
-        checked = prefs.enterSends,
-        onChange = { on -> store.update { it.copy(enterSends = on) } },
+        summary = enterLabel(prefs.enterSends),
+        options = EnterSends.entries,
+        selected = prefs.enterSends,
+        label = enterLabel,
+        onSelect = { choice -> store.update { it.copy(enterSends = choice) } },
     )
     SwitchRow(
         title = stringResource(Res.string.prefs_swipe_reply),

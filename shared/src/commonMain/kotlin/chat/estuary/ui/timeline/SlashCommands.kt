@@ -38,12 +38,19 @@ import org.jetbrains.compose.resources.stringResource
 /** Which networks have a command. */
 enum class CommandNetworks { Both, Matrix, WhatsApp }
 
-/** A command: its name, what it takes and what it does (shown in the suggestions and /help). */
+/**
+ * A command: its name, what it takes and what it does (shown in the suggestions and /help).
+ * [message]: it acts on the chosen message (highlighted with ↑ from the composer, or replied to),
+ * doing what that row of the message's menu does; [wants]: for one that turns something on or
+ * off (`/pin`, `/unpin`), which.
+ */
 enum class CommandSpec(
     val command: String,
     val arguments: StringResource?,
     val description: StringResource,
     val networks: CommandNetworks = CommandNetworks.Both,
+    val message: MessageCommand? = null,
+    val wants: Boolean? = null,
 ) {
     Me("me", Res.string.command_args_message, Res.string.command_me, CommandNetworks.Matrix),
     Shrug("shrug", Res.string.command_args_message_optional, Res.string.command_shrug),
@@ -54,7 +61,7 @@ enum class CommandSpec(
     Html("html", Res.string.command_args_html, Res.string.command_html, CommandNetworks.Matrix),
     Spoiler("spoiler", Res.string.command_args_message, Res.string.command_spoiler, CommandNetworks.Matrix),
     Send("send", Res.string.command_args_message, Res.string.command_send),
-    React("react", Res.string.command_args_emoji, Res.string.command_react),
+    React("react", Res.string.command_args_emoji_optional, Res.string.command_react, message = MessageCommand.React),
     Hug("hug", null, Res.string.command_hug, CommandNetworks.Matrix),
     Googly("googly", null, Res.string.command_googly, CommandNetworks.Matrix),
     Cuddle("cuddle", null, Res.string.command_cuddle, CommandNetworks.Matrix),
@@ -84,6 +91,32 @@ enum class CommandSpec(
     MarkAsGroup("markasgroup", null, Res.string.command_markasgroup, CommandNetworks.Matrix),
     DiscardSession("discardsession", null, Res.string.command_discardsession, CommandNetworks.Matrix),
     RoomUpgrade("roomupgrade", Res.string.command_args_version, Res.string.command_roomupgrade, CommandNetworks.Matrix),
+    // The chosen message's.
+    Edit("edit", Res.string.command_args_message_optional, Res.string.command_edit, message = MessageCommand.Edit),
+    Delete("delete", null, Res.string.command_delete, message = MessageCommand.Delete),
+    Forward("forward", null, Res.string.command_forward, message = MessageCommand.Forward),
+    Copy("copy", null, Res.string.command_copy, message = MessageCommand.Copy),
+    Pin("pin", null, Res.string.command_pin, message = MessageCommand.Pin, wants = true),
+    Unpin("unpin", null, Res.string.command_unpin, message = MessageCommand.Pin, wants = false),
+    Star("star", null, Res.string.command_star, message = MessageCommand.Star, wants = true),
+    Unstar("unstar", null, Res.string.command_unstar, message = MessageCommand.Star, wants = false),
+    Link("link", null, Res.string.command_link, CommandNetworks.Matrix, message = MessageCommand.Link),
+    Thread("thread", null, Res.string.command_thread, CommandNetworks.Matrix, message = MessageCommand.Thread),
+    Info("info", null, Res.string.command_info, message = MessageCommand.Info),
+    Select("select", null, Res.string.command_select, message = MessageCommand.Select),
+    Translate("translate", null, Res.string.command_translate, message = MessageCommand.Translate),
+    Save("save", null, Res.string.command_save, message = MessageCommand.Save),
+    Retry("retry", null, Res.string.command_retry, message = MessageCommand.Retry),
+    History("history", null, Res.string.command_history, message = MessageCommand.History),
+    Source("source", null, Res.string.command_source, CommandNetworks.Matrix, message = MessageCommand.Source),
+    // The chat's.
+    Attach("attach", null, Res.string.command_attach),
+    Search("search", null, Res.string.command_search),
+    Mute("mute", null, Res.string.command_mute),
+    Unmute("unmute", null, Res.string.command_unmute),
+    Unread("unread", null, Res.string.command_unread),
+    Call("call", null, Res.string.command_call),
+    Video("video", null, Res.string.command_video),
     ClearCache("clearcache", null, Res.string.command_clearcache),
     Logout("logout", null, Res.string.command_logout),
     Help("help", null, Res.string.command_help),
@@ -123,6 +156,12 @@ sealed interface Slash {
 
     /** A command done instead of sending anything. */
     data class Run(val action: SlashAction) : Slash
+
+    /**
+     * A command for the chosen message ([CommandSpec.message]): [args] is what follows it (the
+     * new text of `/edit`), [wants] whether it should turn on or off, [length] the command's.
+     */
+    data class Message(val command: MessageCommand, val args: String, val wants: Boolean?, val length: Int) : Slash
 }
 
 /**
@@ -169,6 +208,12 @@ sealed interface SlashAction {
     data object ClearCache : SlashAction
     data object Logout : SlashAction
     data object Help : SlashAction
+    /** The chat's: attach files, search it, mute or unmute it, mark it unread, call. */
+    data object Attach : SlashAction
+    data object SearchChat : SlashAction
+    data class Mute(val muted: Boolean) : SlashAction
+    data object MarkUnread : SlashAction
+    data class Call(val video: Boolean) : SlashAction
 }
 
 private val USER_ID = Regex("""@[^\s:]+:\S+""")
@@ -193,6 +238,8 @@ fun parseSlash(text: String, whatsApp: Boolean, mentions: List<Mention>): Slash 
     fun person(from: String = args) = takePerson(from, whatsApp, mentions)
     fun run(action: SlashAction) = Slash.Run(action)
     val usage = Slash.Usage(spec)
+    // The chosen message's commands, but /react with an emoji (reacting with it).
+    spec.message?.takeIf { spec != CommandSpec.React || args.isEmpty() }?.let { return Slash.Message(it, args, spec.wants, length) }
     return when (spec) {
         CommandSpec.Shrug, CommandSpec.TableFlip, CommandSpec.Unflip, CommandSpec.Lenny ->
             Slash.Send(spec, length, PREFIXES.getValue(spec))
@@ -207,7 +254,16 @@ fun parseSlash(text: String, whatsApp: Boolean, mentions: List<Mention>): Slash 
         CommandSpec.ClearCache -> run(SlashAction.ClearCache)
         CommandSpec.Logout -> run(SlashAction.Logout)
         CommandSpec.Part, CommandSpec.Leave -> if (args.isEmpty()) run(SlashAction.Leave) else usage
-        CommandSpec.React -> args.takeWhile { !it.isWhitespace() }.ifEmpty { null }?.let { run(SlashAction.React(it)) } ?: usage
+        CommandSpec.React -> run(SlashAction.React(args.takeWhile { !it.isWhitespace() }))
+        // Taken above (Slash.Message).
+        CommandSpec.Edit, CommandSpec.Delete, CommandSpec.Forward, CommandSpec.Copy, CommandSpec.Pin, CommandSpec.Unpin,
+        CommandSpec.Star, CommandSpec.Unstar, CommandSpec.Link, CommandSpec.Thread, CommandSpec.Info, CommandSpec.Select,
+        CommandSpec.Translate, CommandSpec.Save, CommandSpec.Retry, CommandSpec.History, CommandSpec.Source -> usage
+        CommandSpec.Attach -> if (args.isEmpty()) run(SlashAction.Attach) else usage
+        CommandSpec.Search -> if (args.isEmpty()) run(SlashAction.SearchChat) else usage
+        CommandSpec.Mute, CommandSpec.Unmute -> if (args.isEmpty()) run(SlashAction.Mute(spec == CommandSpec.Mute)) else usage
+        CommandSpec.Unread -> if (args.isEmpty()) run(SlashAction.MarkUnread) else usage
+        CommandSpec.Call, CommandSpec.Video -> if (args.isEmpty()) run(SlashAction.Call(spec == CommandSpec.Video)) else usage
         CommandSpec.Join -> if (args.isEmpty() || args.contains(' ')) usage else run(SlashAction.Join(args))
         CommandSpec.RoomUpgrade -> if (args.isEmpty() || args.contains(' ')) usage else run(SlashAction.Upgrade(args))
         CommandSpec.Topic -> run(SlashAction.Topic(args.ifEmpty { null }))
@@ -283,10 +339,13 @@ fun commandUsageText(spec: CommandSpec): UiText =
 @Composable
 private fun commandUsage(spec: CommandSpec): String = commandUsageText(spec).text()
 
-/** The commands matching the "/word" being typed (the whole text so far), above the composer. */
+/**
+ * The commands matching the "/word" being typed (the whole text so far), above the composer.
+ * [onMessage]: a message is chosen, so its commands come first (else they're left out).
+ */
 @Composable
-fun CommandSuggestions(query: String, whatsApp: Boolean, highlighted: Int? = null, onPick: (CommandSpec) -> Unit) {
-    val matching = matchingCommands(query, whatsApp)
+fun CommandSuggestions(query: String, whatsApp: Boolean, highlighted: Int? = null, onMessage: Boolean = false, onPick: (CommandSpec) -> Unit) {
+    val matching = matchingCommands(query, whatsApp, onMessage)
     if (matching.isEmpty()) return
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -304,9 +363,18 @@ fun CommandSuggestions(query: String, whatsApp: Boolean, highlighted: Int? = nul
     }
 }
 
-/** The commands "/[query]" may be, in the order they're suggested. */
-fun matchingCommands(query: String, whatsApp: Boolean): List<CommandSpec> =
-    CommandSpec.available(whatsApp).filter { it.command.startsWith(query.lowercase()) }
+/**
+ * The commands "/[query]" may be, in the order they're suggested: with a message chosen
+ * ([onMessage]) its commands first; without, none of them (but /info, which is then the chat's).
+ */
+fun matchingCommands(query: String, whatsApp: Boolean, onMessage: Boolean = false): List<CommandSpec> {
+    val matching = CommandSpec.available(whatsApp).filter { it.command.startsWith(query.lowercase()) }
+    return if (onMessage) {
+        matching.sortedBy { it.message == null }
+    } else {
+        matching.filter { it.message == null || it == CommandSpec.Info }
+    }
+}
 
 @Composable
 private fun CommandRow(spec: CommandSpec, modifier: Modifier = Modifier) {

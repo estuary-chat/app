@@ -12,6 +12,7 @@ import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -309,7 +310,7 @@ fun StickerPackContent(body: MessageBody.StickerPack, accountId: String) {
 @Composable
 fun PackSticker(file: String, modifier: Modifier = Modifier) {
     if (isLottie(file)) {
-        LottieSticker(file, modifier) { Box(modifier) }
+        LottieSticker(file, modifier) { Box(Modifier.fillMaxSize()) }
     } else {
         MediaPicture(file, contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier)
     }

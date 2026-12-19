@@ -118,6 +118,9 @@ interface AppServices : AppRequests {
 
     /** Settings rows only this platform has. */
     val platformSettings: PlatformSettings
+
+    /** The MCP server for AI assistants (Settings › MCP server); `null` where there's none (Android). */
+    val mcp: chat.estuary.mcp.McpHost? get() = null
 }
 
 /** The [AppServices] of the running app; provided at the root of every window. */

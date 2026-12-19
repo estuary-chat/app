@@ -19,6 +19,8 @@ use crate::error::CoreError;
 
 /// SQLite's page cache per connection, in KiB. Small: the core's memory must stay bounded.
 const CACHE_SIZE_KIB: i64 = 2048;
+/// How big a database's write-ahead log may stay after a checkpoint, in bytes.
+const JOURNAL_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Database {
@@ -69,6 +71,11 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", -CACHE_SIZE_KIB)?;
+    // A write-ahead log that grew in a burst (history sync) is cut back after each checkpoint,
+    // rather than keeping that size on disk.
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_LIMIT_BYTES)?;
+    // Sorts and temporary results that don't fit the cache stay in memory, not in files.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }
 

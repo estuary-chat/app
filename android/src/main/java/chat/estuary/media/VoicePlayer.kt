@@ -9,6 +9,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,12 +23,19 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * Plays one voice note or audio file at a time through [PlaybackService]. The service is bound
- * (and becomes a foreground service) only once the user taps play.
+ * (and becomes a foreground service) only once the user taps play, and let go again a little
+ * after playing stops ([release]), so it and its player don't stay around all day.
  */
 class VoicePlayer(private val context: Context) : AudioPlayer {
 
     private val scope = MainScope()
     private var controller: MediaController? = null
+    /** Publishes the position while playing, and only then. */
+    private var ticker: Job? = null
+    /** Lets the controller go once playing has stopped for a while. */
+    private var idle: Job? = null
+    /** The item and position a paused item was at when its controller was let go, to go on from. */
+    private var resumeAt: Pair<String, Long>? = null
 
     /** The chosen speed, kept across items and restarts (like WhatsApp's 1×/1.5×/2× button). */
     private val stored = context.getSharedPreferences("voice_player", Context.MODE_PRIVATE)
@@ -41,6 +49,7 @@ class VoicePlayer(private val context: Context) : AudioPlayer {
     /** Plays [file] as [id], or pauses / resumes it if it is the current one. */
     fun toggle(id: String, file: File, title: String) {
         scope.launch {
+            idle?.cancel()
             val player = controller()
             if (player.currentMediaItem?.mediaId == id) {
                 when {
@@ -60,6 +69,8 @@ class VoicePlayer(private val context: Context) : AudioPlayer {
                         .build(),
                 )
                 player.prepare()
+                resumeAt?.takeIf { it.first == id }?.let { player.seekTo(it.second) }
+                resumeAt = null
                 player.play()
             }
             publish()
@@ -68,7 +79,17 @@ class VoicePlayer(private val context: Context) : AudioPlayer {
 
     /** Jumps within the current item, `fraction` 0..1 of its length. */
     override fun seek(id: String, fraction: Float) {
-        val player = controller ?: return
+        val player = controller
+        if (player == null) {
+            // Let go while paused: play goes on from here.
+            val paused = _state.value
+            if (paused.id == id && paused.durationMs > 0) {
+                val position = (paused.durationMs * fraction.coerceIn(0f, 1f)).toLong()
+                resumeAt = id to position
+                _state.value = paused.copy(positionMs = position)
+            }
+            return
+        }
         if (player.currentMediaItem?.mediaId != id || player.duration <= 0) return
         player.seekTo((player.duration * fraction.coerceIn(0f, 1f)).toLong())
         publish()
@@ -100,21 +121,53 @@ class VoicePlayer(private val context: Context) : AudioPlayer {
         }
         built.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = publish()
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                ticker?.cancel()
+                idle?.cancel()
+                if (isPlaying) {
+                    ticker = scope.launch {
+                        while (true) {
+                            delay(100)
+                            publish()
+                        }
+                    }
+                } else {
+                    // Ended: soon. Paused: after a while (a pause to listen again is usually short).
+                    val wait = if (built.playbackState == Player.STATE_ENDED) 5_000L else 120_000L
+                    idle = scope.launch {
+                        delay(wait)
+                        release()
+                    }
+                }
+            }
         })
         controller = built
         built.setPlaybackSpeed(speed)
-        // Progress while playing.
-        scope.launch {
-            while (true) {
-                delay(100)
-                if (built.isPlaying) publish()
-            }
-        }
         return built
     }
 
-    private fun publish() {
+    /**
+     * Lets the controller go, so [PlaybackService] (bound by it) and its player can be destroyed;
+     * the next play builds a new one ([controller]). A paused item's place is kept ([resumeAt]).
+     */
+    private fun release() {
         val player = controller ?: return
+        if (player.isPlaying) return
+        publish()
+        val id = player.currentMediaItem?.mediaId
+        resumeAt = if (id != null && player.playbackState != Player.STATE_ENDED) id to player.currentPosition else null
+        ticker?.cancel()
+        controller = null
+        player.release()
+    }
+
+    private fun publish() {
+        val player = controller ?: run {
+            // Let go: what was shown stays, at the chosen speed.
+            _state.value = _state.value.copy(speed = speed)
+            return
+        }
         _state.value = Playback(
             id = player.currentMediaItem?.mediaId,
             playing = player.isPlaying,

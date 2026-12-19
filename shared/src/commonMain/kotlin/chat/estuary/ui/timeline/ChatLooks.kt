@@ -22,6 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -101,18 +104,48 @@ fun Modifier.sendOnEnter(enabled: Boolean, onNewLine: (() -> Unit)?, onSend: () 
     }
 
 /**
- * Composer keys of a hardware keyboard: Esc calls [onEscape] (dropping a reply or an edit) when
- * given, else goes on to mean back; ↑ calls [onEditLast] when given (an empty field).
+ * Composer keys of a hardware keyboard, for going through the chat's messages without leaving
+ * the field:
+ * - Esc calls [onEscape] (dropping the highlighted message, a reply or an edit) when given, else
+ *   goes on to mean back.
+ * - ↑ past the start of the text ([atStart]: an empty field, or the caret at its very beginning,
+ *   where the first ↑ on the first line takes it) calls [onWalk] with -1: the message above.
+ *   ↓ while one is highlighted ([walking]) calls it with 1. `null`: not now (editing).
+ * - Enter in an empty field ([empty]), Shift+F10 or the Menu key, while one is highlighted,
+ *   calls [onMenu]: its actions.
+ * - Page Up and Page Down call [onPage] (-1, 1): the messages scroll a page.
  */
-fun Modifier.composerKeys(onEscape: (() -> Unit)?, onEditLast: (() -> Boolean)?): Modifier =
+fun Modifier.composerKeys(
+    onEscape: (() -> Unit)?,
+    onWalk: ((Int) -> Boolean)?,
+    walking: Boolean,
+    atStart: () -> Boolean,
+    empty: () -> Boolean,
+    onMenu: () -> Unit,
+    onPage: (Int) -> Unit,
+): Modifier =
     onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        val plain = !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
         when {
             event.key == Key.Escape && onEscape != null -> {
                 onEscape()
                 true
             }
-            event.key == Key.DirectionUp && !event.isShiftPressed && onEditLast != null -> onEditLast()
+            event.key == Key.DirectionUp && plain && onWalk != null && atStart() -> onWalk(-1)
+            event.key == Key.DirectionDown && plain && onWalk != null && walking -> onWalk(1)
+            walking && (event.key == Key.Enter || event.key == Key.NumPadEnter) && plain && empty() -> {
+                onMenu()
+                true
+            }
+            walking && (event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed)) -> {
+                onMenu()
+                true
+            }
+            (event.key == Key.PageUp || event.key == Key.PageDown) && plain -> {
+                onPage(if (event.key == Key.PageUp) -1 else 1)
+                true
+            }
             else -> false
         }
     }

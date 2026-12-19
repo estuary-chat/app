@@ -512,6 +512,11 @@ pub struct ChatDetails {
     /// WhatsApp: the other person's username (without the `@`), if they have one.
     #[uniffi(default = None)]
     pub peer_username: Option<String>,
+    /// The chat has a picture of its own (Matrix: the room's `m.room.avatar`; WhatsApp: a
+    /// group's), which `ChatChange::RemoveAvatar` takes away. A direct chat without one shows
+    /// the other person's own picture.
+    #[uniffi(default = false)]
+    pub has_own_avatar: bool,
 }
 
 /// A change to a chat's details or settings.

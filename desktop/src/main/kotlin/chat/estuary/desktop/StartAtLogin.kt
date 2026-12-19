@@ -119,6 +119,15 @@ internal object WindowsPackage {
 
     private const val ERROR_INSUFFICIENT_BUFFER = 122
 
+    /**
+     * Running in another app's package: started by an MSIX app (Claude Desktop from the Microsoft
+     * Store), whose container would keep what's written to AppData in its own folder. Estuary's
+     * own MSIX runs from WindowsApps.
+     */
+    val foreign: Boolean by lazy {
+        family != null && DesktopPaths.launcher?.contains("\\WindowsApps\\", ignoreCase = true) != true
+    }
+
     /** The package's family name (its name and its publisher's hash), or `null` outside one. */
     val family: String? by lazy {
         if (!DesktopPaths.isWindows) return@lazy null

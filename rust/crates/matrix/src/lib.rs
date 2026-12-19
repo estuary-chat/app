@@ -94,6 +94,13 @@ use estuary_base::{
     util::watch_stream,
 };
 
+/// Connections each of a Matrix account's SQLite stores may hold open.
+const SQLITE_CONNECTIONS: usize = 4;
+/// Each connection's page cache, in bytes.
+const SQLITE_CACHE_BYTES: u32 = 1_000_000;
+/// How big a store's write-ahead log may stay after a burst, in bytes.
+const SQLITE_JOURNAL_LIMIT_BYTES: u32 = 2_000_000;
+
 /// Page size for the room list: all rooms. The inbox index pages them for the UI.
 const ALL_ROOMS: usize = u32::MAX as usize;
 
@@ -125,7 +132,15 @@ impl MatrixContext {
             .homeserver_url(homeserver_url)
             .sliding_sync_version_builder(version)
             .sqlite_store_with_config_and_cache_path(
-                SqliteStoreConfig::new(store_dir).key(Some(self.keys.sqlite_key())),
+                // The SDK's defaults are a desktop's: up to four connections per CPU core, each
+                // with a 2 MB page cache, for each of the four stores (state, events, media,
+                // crypto), so up to about 256 MB per account on an eight-core phone. Bounded here
+                // (the core runs on four threads at most anyway).
+                SqliteStoreConfig::new(store_dir)
+                    .key(Some(self.keys.sqlite_key()))
+                    .pool_max_size(SQLITE_CONNECTIONS)
+                    .cache_size(SQLITE_CACHE_BYTES)
+                    .journal_size_limit(SQLITE_JOURNAL_LIMIT_BYTES),
                 None::<&Path>,
             )
             .handle_refresh_tokens()
@@ -352,6 +367,10 @@ impl MatrixNetwork {
                   client: Client| {
                 let typing = typing_tx.clone();
                 async move {
+                    // Nobody showing typing (no chat list or chat open): no member look-ups.
+                    if typing.receiver_count() == 0 {
+                        return;
+                    }
                     let own = client.user_id().map(ToOwned::to_owned);
                     let mut names = Vec::new();
                     let others = event

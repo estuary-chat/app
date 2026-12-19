@@ -26,6 +26,7 @@
     <string name="command_args_message_optional">[message]</string>
     <string name="command_args_html">&lt;html&gt;</string>
     <string name="command_args_emoji">&lt;emoji&gt;</string>
+    <string name="command_args_emoji_optional">[emoji]</string>
     <string name="command_args_person">&lt;person&gt;</string>
     <string name="command_args_person_reason">&lt;person&gt; [reason]</string>
     <string name="command_args_person_level">&lt;person&gt; [power level]</string>
@@ -45,7 +46,35 @@
     <string name="command_html">Sends the message as HTML, as typed</string>
     <string name="command_spoiler">Sends the message as a spoiler</string>
     <string name="command_send">Sends the message as it is, even if it starts with a command</string>
-    <string name="command_react">Reacts to the message you’re replying to</string>
+    <string name="command_react">Reacts to the chosen message (↑ from here, or the one you’re replying to); without an emoji, pick one</string>
+    <string name="command_edit">Edits your chosen message (none chosen: your last one); with text, changes it to that at once</string>
+    <string name="command_delete">Deletes the chosen message for everyone</string>
+    <string name="command_forward">Forwards the chosen message</string>
+    <string name="command_copy">Copies the chosen message’s text</string>
+    <string name="command_pin">Pins the chosen message</string>
+    <string name="command_unpin">Unpins the chosen message</string>
+    <string name="command_star">Stars the chosen message</string>
+    <string name="command_unstar">Unstars the chosen message</string>
+    <string name="command_link">Copies a link to the chosen message</string>
+    <string name="command_thread">Opens the chosen message’s thread</string>
+    <string name="command_info">The chosen message’s info; with none chosen, the chat’s</string>
+    <string name="command_select">Selects the chosen message, to act on several</string>
+    <string name="command_translate">Translates the chosen message</string>
+    <string name="command_save">Saves the chosen message’s file</string>
+    <string name="command_retry">Sends the chosen message again</string>
+    <string name="command_history">Shows the chosen message’s edits</string>
+    <string name="command_source">Shows the chosen message’s source</string>
+    <string name="command_attach">Attaches files</string>
+    <string name="command_search">Searches this chat</string>
+    <string name="command_mute">Mutes this chat</string>
+    <string name="command_unmute">Unmutes this chat</string>
+    <string name="command_unread">Marks this chat unread and closes it</string>
+    <string name="command_call">Calls</string>
+    <string name="command_video">Starts a video call</string>
+    <string name="command_message_none">Choose a message first: ↑ from the message box</string>
+    <string name="command_message_cant">That can’t be done with this message</string>
+    <string name="command_message_unchanged">It’s already so</string>
+    <string name="command_no_calls">Calls aren’t available in this chat</string>
     <string name="command_hug">Sends a hug (FluffyChat shows it animated)</string>
     <string name="command_googly">Sends googly eyes (FluffyChat shows them animated)</string>
     <string name="command_cuddle">Sends a cuddle (FluffyChat shows it animated)</string>
@@ -82,7 +111,7 @@
     <!-- /topic without text. %1$s: the room's topic. -->
     <string name="command_topic_is">Topic: %1$s</string>
     <string name="command_no_topic">This chat has no topic</string>
-    <string name="command_react_no_target">Reply to a message to react to it</string>
+    <string name="command_react_no_target">Choose a message first (↑ from the message box), or reply to one</string>
     <string name="command_react_unknown_emoji">No custom emoji %1$s</string>
     <!-- WhatsApp group mentions: people from contacts who aren't in the group. -->
     <string name="mention_not_in_group">Not in group</string>

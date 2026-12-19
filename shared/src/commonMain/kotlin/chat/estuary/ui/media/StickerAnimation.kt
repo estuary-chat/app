@@ -18,6 +18,33 @@ private const val MAX_ANIMATION_BYTES = 8 * 1024 * 1024
 fun stickerAnimationJson(path: String): String? {
     val file = File(path)
     if (!file.isFile) return null
+    // A sticker scrolled back into view (or sent again) isn't read and unpacked again.
+    val key = "$path:${file.length()}:${file.lastModified()}"
+    RecentAnimations[key]?.let { return it }
+    return readAnimationJson(file)?.also { RecentAnimations[key] = it }
+}
+
+/** Animations read lately, by file (path, size and time), up to [MAX_CHARS] of JSON. */
+private object RecentAnimations {
+    private const val MAX_CHARS = 4 * 1024 * 1024
+    private val byKey = LinkedHashMap<String, String>(16, 0.75f, true)
+    private var chars = 0
+
+    operator fun get(key: String): String? = synchronized(this) { byKey[key] }
+
+    operator fun set(key: String, json: String) = synchronized(this) {
+        if (json.length > MAX_CHARS / 4) return@synchronized
+        byKey.put(key, json)?.let { chars -= it.length }
+        chars += json.length
+        val oldest = byKey.entries.iterator()
+        while (chars > MAX_CHARS && oldest.hasNext()) {
+            chars -= oldest.next().value.length
+            oldest.remove()
+        }
+    }
+}
+
+private fun readAnimationJson(file: File): String? {
     val head = file.inputStream().use { input -> ByteArray(2).also { input.read(it) } }
     return when {
         // zip: "PK"

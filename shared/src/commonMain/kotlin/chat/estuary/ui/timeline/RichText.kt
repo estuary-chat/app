@@ -171,6 +171,72 @@ private fun forAndroid(html: String): String = html
     .replace("</code>", "</tt>")
     .replace(IMG) { match -> ALT.find(match.value)?.groupValues?.get(1).orEmpty() }
 
+/** Tags that start or end a block of their own: a line break next to one is only layout. */
+private val BLOCK_TAGS = setOf(
+    "p", "div", "br", "hr", "ul", "ol", "li", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "details", "summary", "mx-reply", "figure",
+)
+
+/**
+ * [html] with the line breaks written in its text as `<br>`, so they show as the sender typed
+ * them, as in the plain text. Many apps and bridges send a single line break of Markdown (a "soft
+ * break") as it is, which HTML would show as a space. Left alone: breaks that only lay out the
+ * HTML (next to a block's tag, `</p>\n<p>`), at its very start or end, and those in `<pre>`.
+ */
+internal fun softBreaksToBr(html: String): String {
+    if ('\n' !in html) return html
+    // The HTML as tags and the text between them.
+    val parts = ArrayList<String>()
+    var at = 0
+    while (at < html.length) {
+        val open = html.indexOf('<', at)
+        if (open < 0) {
+            parts += html.substring(at)
+            break
+        }
+        if (open > at) parts += html.substring(at, open)
+        val close = html.indexOf('>', open)
+        if (close < 0) {
+            parts += html.substring(open)
+            break
+        }
+        parts += html.substring(open, close + 1)
+        at = close + 1
+    }
+    fun isTag(part: String?) = part != null && part.startsWith("<") && part.endsWith(">")
+    fun name(tag: String) = tag.removePrefix("<").removePrefix("/").takeWhile { it.isLetterOrDigit() || it == '-' }.lowercase()
+    // The start or end, or a block's tag: what a break next to is only layout.
+    fun edge(part: String?) = part == null || (isTag(part) && name(part) in BLOCK_TAGS)
+    val out = StringBuilder(html.length + 16)
+    var inPre = 0
+    parts.forEachIndexed { index, part ->
+        if (isTag(part)) {
+            if (name(part) == "pre") inPre += if (part.startsWith("</")) -1 else 1
+            out.append(part)
+            return@forEachIndexed
+        }
+        if (inPre > 0 || '\n' !in part) {
+            out.append(part)
+            return@forEachIndexed
+        }
+        val lines = part.split('\n')
+        // Whether there's text before each line (in this part), and after it.
+        val textBefore = BooleanArray(lines.size)
+        for (n in 1 until lines.size) textBefore[n] = textBefore[n - 1] || lines[n - 1].isNotBlank()
+        val textAfter = BooleanArray(lines.size)
+        for (n in lines.size - 2 downTo 0) textAfter[n] = textAfter[n + 1] || lines[n + 1].isNotBlank()
+        lines.forEachIndexed { n, line ->
+            if (n > 0) {
+                val before = textBefore[n] || !edge(parts.getOrNull(index - 1))
+                val after = lines[n].isNotBlank() || textAfter[n] || !edge(parts.getOrNull(index + 1))
+                out.append(if (before && after) "<br>" else "\n")
+            }
+            out.append(line)
+        }
+    }
+    return out.toString()
+}
+
 private val PRE = Regex("""(?s)<pre[^>]*>(.*?)</pre>""")
 private val IMG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
 private val ALT = Regex("""\balt="([^"]*)"""", RegexOption.IGNORE_CASE)
@@ -300,7 +366,7 @@ private fun parseLinks(text: String, html: String?, pillify: Boolean, matrixChat
     if (html != null) {
         val (withEmoji, emoji) = if (matrixChat) markEmoji(html) else html to emptyList()
         // Quotes are marked first, so the pills' and links' places are found in the final HTML.
-        val prepared = markHtmlQuotes(autolinkHtml(forAndroid(withEmoji), written = pillify && matrixChat))
+        val prepared = markHtmlQuotes(autolinkHtml(forAndroid(softBreaksToBr(withEmoji)), written = pillify && matrixChat))
         if (whatsApp) {
             val mentions = mentionAnchors(prepared)
             return ParsedLinks(prepared, mentions.map { it.first }, emptyList(), emoji, mentions.map { it.second.pill() })

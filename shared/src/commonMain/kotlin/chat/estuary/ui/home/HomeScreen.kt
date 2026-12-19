@@ -4,6 +4,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import chat.estuary.ui.common.nearest
 import chat.estuary.ui.common.neighbour
 import chat.estuary.ui.common.Shortcut
+import chat.estuary.ui.common.focusRegion
 import chat.estuary.ui.common.AppBackHandler
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -191,9 +192,11 @@ fun HomeScreen(
             onPickAccount = { pickAccountFor = it },
             crossed = crossed?.takeIf { it == tab && accountOf(it) != null },
             filtered = HomeTab.entries.filter { accountOf(it) != null }.toSet(),
+            // F6 goes from here to the chat list, then to the open chat.
+            modifier = Modifier.focusRegion(0),
         )
     }
-    Box(Modifier.weight(1f).fillMaxHeight()) {
+    Box(Modifier.weight(1f).fillMaxHeight().focusRegion(1)) {
         when (tab) {
             HomeTab.Chats -> ChatsTab(
                 state = inboxState,
@@ -226,7 +229,11 @@ fun HomeScreen(
             )
             HomeTab.Search -> SearchTab(
                 selectedChat = selectedChat,
-                onOpenChat = onOpenChat,
+                // The desktop: the chat opens beside the chat list, which comes back for it.
+                onOpenChat = { chat ->
+                    onOpenChat(chat)
+                    if (rail) selectTab(HomeTab.Chats)
+                },
                 bottomClearance = clearance,
                 onOpenChatInfo = onOpenChatInfo,
                 opening = searchOpenings,

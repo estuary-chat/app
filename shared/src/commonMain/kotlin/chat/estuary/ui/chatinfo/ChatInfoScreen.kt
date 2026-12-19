@@ -196,6 +196,12 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                     } else {
                         null
                     },
+                    // A picture set on the chat goes; a direct chat shows the other person's again.
+                    onRemoveAvatar = if (details.can.changeAvatar && details.hasOwnAvatar) {
+                        { viewModel.change(ChatChange.RemoveAvatar) }
+                    } else {
+                        null
+                    },
                     onEditTopic = if (details.can.changeTopic && !details.isDirect) {
                         { editing = true }
                     } else {
@@ -497,7 +503,12 @@ private enum class Confirm(val title: StringResource, val text: StringResource, 
 }
 
 @Composable
-private fun Header(details: ChatDetails, onChangeAvatar: (() -> Unit)?, onEditTopic: (() -> Unit)? = null) {
+private fun Header(
+    details: ChatDetails,
+    onChangeAvatar: (() -> Unit)?,
+    onEditTopic: (() -> Unit)? = null,
+    onRemoveAvatar: (() -> Unit)? = null,
+) {
     val desktop = LocalApp.current.platform.mouseAndKeyboard
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Box(Modifier.clip(RoundedCornerShape(50)).let { if (!desktop && onChangeAvatar != null) it.clickable(onClick = onChangeAvatar) else it }) {
@@ -511,8 +522,17 @@ private fun Header(details: ChatDetails, onChangeAvatar: (() -> Unit)?, onEditTo
                 onClick = onChangeAvatar,
             )
         }
-        if (desktop && onChangeAvatar != null) {
-            TextButton(onClick = onChangeAvatar) { Text(stringResource(Res.string.profile_change_photo)) }
+        if ((desktop && onChangeAvatar != null) || onRemoveAvatar != null) {
+            Row(horizontalArrangement = Arrangement.Center) {
+                if (desktop && onChangeAvatar != null) {
+                    TextButton(onClick = onChangeAvatar) { Text(stringResource(Res.string.profile_change_photo)) }
+                }
+                onRemoveAvatar?.let { remove ->
+                    TextButton(onClick = remove) {
+                        Text(stringResource(if (details.isDirect) Res.string.ci_avatar_theirs else Res.string.profile_remove_photo))
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(details.name, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)

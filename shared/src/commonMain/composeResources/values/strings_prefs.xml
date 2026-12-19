@@ -10,7 +10,9 @@
     <string name="prefs_section_wallpaper">Chat wallpaper</string>
     <!-- Chats -->
     <string name="prefs_enter_sends">Enter key sends</string>
-    <string name="prefs_enter_sends_summary">Pressing Enter sends your message instead of starting a new line</string>
+    <string name="prefs_enter_sends_automatic">With a hardware keyboard</string>
+    <string name="prefs_enter_sends_always">Always</string>
+    <string name="prefs_enter_sends_never">Never (Enter starts a new line)</string>
     <string name="prefs_swipe_reply">Swipe to reply</string>
     <string name="prefs_swipe_reply_summary">Swipe a message to the left to reply to it</string>
     <string name="prefs_room_events">Show room events</string>

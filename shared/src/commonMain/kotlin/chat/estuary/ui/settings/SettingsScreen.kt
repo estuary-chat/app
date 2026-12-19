@@ -4,6 +4,7 @@ import chat.estuary.app.LocalApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import chat.estuary.resources.*
+import chat.estuary.mcp.McpStatus
 import chat.estuary.ui.common.SheetDialog
 import chat.estuary.contacts.Phonebook
 import chat.estuary.platform.AppPermission
@@ -146,6 +147,7 @@ fun SettingsScreen(
     onOpenPreferences: () -> Unit = {},
     onOpenBackup: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
 ) {
     val viewModel = coreViewModel { SettingsViewModel(it) }
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
@@ -251,6 +253,27 @@ fun SettingsScreen(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(onClick = onOpenPacks),
                 ) { Text(stringResource(Res.string.packs_title)) }
+            }
+
+            LocalApp.current.mcp?.let { mcp ->
+                val status by mcp.status.collectAsStateWithLifecycle()
+                SectionTitle(stringResource(Res.string.settings_section_assistants))
+                SettingsCard {
+                    ListItem(
+                        supportingContent = {
+                            Text(
+                                when (val now = status) {
+                                    is McpStatus.Running -> stringResource(Res.string.mcp_row_on, now.url)
+                                    is McpStatus.Failed -> stringResource(Res.string.mcp_row_failed)
+                                    McpStatus.Off -> stringResource(Res.string.mcp_row_off)
+                                },
+                            )
+                        },
+                        leadingContent = { Icon(painterResource(Res.drawable.ic_code), contentDescription = null) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable(onClick = onOpenMcp),
+                    ) { Text(stringResource(Res.string.mcp_title)) }
+                }
             }
 
             LocalApp.current.platformSettings.BackgroundSection()

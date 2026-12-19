@@ -130,6 +130,7 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
     val appearance = LocalAppearance.current
     val compact = appearance.density == ListDensity.Compact
     val desktop = LocalApp.current.platform.mouseAndKeyboard
+    val touch = LocalApp.current.platform.touch
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -139,7 +140,7 @@ fun SpaceGroupRow(group: SpaceGroup, onClick: () -> Unit, onLongClick: () -> Uni
             .background(colors.surface)
             .onSecondaryClick(onLongClick)
             .rowOptionsShortcut(if (desktop) onLongClick else null)
-            .combinedClickable(onClick = onClick, onLongClick = if (desktop) null else onLongClick)
+            .combinedClickable(onClick = onClick, onLongClick = if (!touch) null else onLongClick)
             .padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 10.dp),
     ) {
         InitialsAvatar(

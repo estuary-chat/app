@@ -1,6 +1,10 @@
 package chat.estuary.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -46,8 +50,19 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
 
+/** How much of decoded pictures stays in memory (Coil's cache). */
+private const val IMAGE_MEMORY_BYTES = 96L * 1024 * 1024
+
 fun main(args: Array<String>) {
+    // Started by an MCP client (Claude Desktop): only passes messages to the running app.
+    if (McpBridge.FLAG in args) {
+        System.setProperty("apple.awt.UIElement", "true")
+        McpBridge.run()
+        return
+    }
     useBundledCore()
+    // Windows: Explorer's own file dialogs, not AWT's old one.
+    if (DesktopPaths.isWindows) chat.estuary.platform.FileDialogs.native = WindowsFileDialogs
     // Started again after a restore: the old process holds the single-instance lock until it ends.
     args.indexOf(DesktopBackup.AFTER_PID).takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toLongOrNull() }?.let { pid ->
         ProcessHandle.of(pid).ifPresent { old -> runCatching { old.onExit().get(15, java.util.concurrent.TimeUnit.SECONDS) } }
@@ -55,6 +70,14 @@ fun main(args: Array<String>) {
     // A second launch shows the running Estuary's window instead.
     val activations = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     if (!SingleInstance.acquire(DesktopPaths.dataDir) { activations.tryEmit(Unit) }) return
+    // Decoded pictures kept in memory. Coil's default is 15% of the largest heap the JVM may take
+    // (about 600 MB on a 16 GB computer), in native memory that the heap limit doesn't hold back,
+    // for an app that stays in the tray all day.
+    SingletonImageLoader.setSafe { context ->
+        ImageLoader.Builder(context)
+            .memoryCache { MemoryCache.Builder().maxSizeBytes(IMAGE_MEMORY_BYTES).build() }
+            .build()
+    }
     // Before anything opens the data.
     DesktopBackup.applyPendingRestore()
     DesktopApp.migrateStores()
@@ -141,6 +164,10 @@ fun main(args: Array<String>) {
         val state = rememberWindowState(size = DpSize(1100.dp, 760.dp))
         // Out of sight (in the tray, minimised) long enough, the app lock locks again.
         LaunchedEffect(shown, state.isMinimized) { app.appLock.onShown(shown && !state.isMinimized) }
+        // In the tray: the pictures decoded for the window go (they're decoded again when it's back).
+        LaunchedEffect(shown) {
+            if (!shown) SingletonImageLoader.get(PlatformContext.INSTANCE).memoryCache?.clear()
+        }
         Window(
             onCloseRequest = {
                 if (!inTray) {
@@ -179,6 +206,7 @@ fun main(args: Array<String>) {
         }
         CallWindow(app, icon)
         RingingWindow(app, icon)
+        McpApprovalWindow(app, icon)
         // Chats popped out of the main window.
         val chatWindows by app.platform.openChatWindows.collectAsState()
         chatWindows.forEach { target ->
