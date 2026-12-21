@@ -291,6 +291,8 @@ pub(super) async fn user_info(
         role: level.map(super::settings::role_of),
         level,
         is_blocked: client.is_user_ignored(&user).await,
+        business: None,
+        is_contact: false,
     })
 }
 

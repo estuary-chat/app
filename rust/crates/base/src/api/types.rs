@@ -509,6 +509,22 @@ pub struct ChatDetails {
     pub approval_required: Option<bool>,
     /// Disappearing messages timer, 0 when off.
     pub disappearing_seconds: Option<u32>,
+    /// WhatsApp: a muted chat's notifications come back then (Unix ms); `None` when muted until
+    /// unmuted, or not muted.
+    #[uniffi(default = None)]
+    pub muted_until_ms: Option<i64>,
+    /// WhatsApp groups: members may report messages to the admins.
+    #[uniffi(default = None)]
+    pub admin_reports: Option<bool>,
+    /// WhatsApp groups: messages forwarded many times can't be sent here.
+    #[uniffi(default = None)]
+    pub restrict_forwarded: Option<bool>,
+    /// WhatsApp groups: people added see recent messages.
+    #[uniffi(default = None)]
+    pub history_for_new_members: Option<bool>,
+    /// WhatsApp groups: only admins may share the invite link.
+    #[uniffi(default = None)]
+    pub only_admins_share_link: Option<bool>,
     /// WhatsApp: the other person's username (without the `@`), if they have one.
     #[uniffi(default = None)]
     pub peer_username: Option<String>,
@@ -580,6 +596,26 @@ pub enum ChatChange {
     },
     Disappearing {
         seconds: u32,
+    },
+    /// WhatsApp: no notifications until `until_ms` (Unix ms), or (`None`) until unmuted.
+    MuteUntil {
+        until_ms: Option<i64>,
+    },
+    /// WhatsApp groups: members may report messages to the admins.
+    AdminReports {
+        on: bool,
+    },
+    /// WhatsApp groups: messages forwarded many times can't be sent.
+    RestrictForwarded {
+        on: bool,
+    },
+    /// WhatsApp groups: people added see recent messages.
+    HistoryForNewMembers {
+        on: bool,
+    },
+    /// WhatsApp groups: only admins may share the invite link.
+    OnlyAdminsShareLink {
+        on: bool,
     },
     /// Spaces and communities: add rooms (groups) the user is in.
     AddRooms {
@@ -781,6 +817,20 @@ pub enum MessageBody {
     Event {
         event: EventInfo,
     },
+    /// A scheduled WhatsApp message still sealed: it shows at `at_ms` (Unix ms; 0 if unknown).
+    /// Only with `EstuaryCore::set_whatsapp_show_waiting_scheduled` on.
+    Scheduled {
+        at_ms: i64,
+    },
+    /// An invitation to join a WhatsApp group, sent in the chat (not a link): accepted with
+    /// `EstuaryCore::whatsapp_accept_invite`.
+    GroupInvite {
+        group_id: String,
+        name: String,
+        caption: Option<String>,
+        /// When it stops working (Unix ms), if it says.
+        expires_ms: Option<i64>,
+    },
 }
 
 /// A web page's title, description and picture, shown under a message with its link.
@@ -802,6 +852,22 @@ pub struct PhonebookEntry {
     /// International format: "+" and digits ("+919876543210").
     pub number: String,
     pub name: String,
+}
+
+/// Whether the other person of a direct chat is online, or when they last were (WhatsApp, as
+/// their privacy allows: neither when they hide it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Record)]
+pub struct PersonPresence {
+    pub online: bool,
+    /// Unix ms; `None` while online, or when they don't share it.
+    pub last_seen_ms: Option<i64>,
+}
+
+/// Who is typing in a chat and who is recording a voice message there (names).
+#[derive(Debug, Clone, Default, PartialEq, Eq, estuary_ffi::Record)]
+pub struct TypingActivity {
+    pub typing: Vec<String>,
+    pub recording: Vec<String>,
 }
 
 /// What others learn about the user on one account.
@@ -871,6 +937,23 @@ pub struct UserInfo {
     /// Matrix power level there.
     pub level: Option<i64>,
     pub is_blocked: bool,
+    /// WhatsApp business accounts: what their business profile says.
+    #[uniffi(default = None)]
+    pub business: Option<BusinessInfo>,
+    /// WhatsApp: saved in the user's contacts (their phone's address book).
+    #[uniffi(default = false)]
+    pub is_contact: bool,
+}
+
+/// A WhatsApp business's profile.
+#[derive(Debug, Clone, PartialEq, Eq, estuary_ffi::Record)]
+pub struct BusinessInfo {
+    /// What kind of business ("Restaurant", …), if it says.
+    pub category: Option<String>,
+    pub description: Option<String>,
+    pub email: Option<String>,
+    pub website: Option<String>,
+    pub address: Option<String>,
 }
 
 /// A call someone started in a chat (Matrix: an `m.rtc.notification`), to ring or notify.
@@ -1355,6 +1438,11 @@ pub enum StateChange {
         topic: Option<String>,
     },
     RoomAvatarChanged,
+    /// Changed the chat's shared look (WhatsApp's chat themes), or removed it (`cleared`).
+    ChatThemeChanged {
+        user: String,
+        cleared: bool,
+    },
     EncryptionEnabled,
     /// A call, from before calls had details (only in what older versions stored); see
     /// [`StateChange::CallLog`].

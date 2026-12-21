@@ -29,7 +29,7 @@ use crate::{
         MessageSearchPage, NetworkKind, SpaceListListener, SpaceSummary, StarredMessage,
     },
     error::CoreError,
-    networks::{Network, NetworkSpace},
+    networks::{Network, NetworkSpace, StarChange},
     runtime::{self, AbortOnDrop},
     search::{self, MessageMatch, MessageQuery},
     store::Database,
@@ -458,6 +458,7 @@ fn newest_first(
 enum Update {
     Chats(Vec<ChatSummary>),
     Spaces(Vec<NetworkSpace>),
+    Star(StarChange),
 }
 
 /// What the index holds for one account, so only changes are written.
@@ -482,6 +483,7 @@ async fn mirror(inbox: Arc<Inbox>, mut accounts: watch::Receiver<Vec<Arc<dyn Net
         let mut updates = futures_util::stream::select_all(networks.iter().flat_map(|network| {
             let (id, kind) = (network.id().clone(), network.kind());
             let spaces_id = id.clone();
+            let stars_id = id.clone();
             [
                 network
                     .chats()
@@ -490,6 +492,10 @@ async fn mirror(inbox: Arc<Inbox>, mut accounts: watch::Receiver<Vec<Arc<dyn Net
                 network
                     .spaces()
                     .map(move |spaces| (spaces_id.clone(), kind, Update::Spaces(spaces)))
+                    .boxed(),
+                network
+                    .star_changes()
+                    .map(move |change| (stars_id.clone(), kind, Update::Star(change)))
                     .boxed(),
             ]
         }));
@@ -507,6 +513,16 @@ async fn mirror(inbox: Arc<Inbox>, mut accounts: watch::Receiver<Vec<Arc<dyn Net
                         Update::Chats(chats) => inbox.write_chats(&account, chats, state).await,
                         Update::Spaces(spaces) => {
                             inbox.write_spaces(&account, kind, spaces, state).await
+                        }
+                        // Starred or unstarred on another device.
+                        Update::Star(StarChange::Starred(message)) => inbox.star(*message).await,
+                        Update::Star(StarChange::Unstarred { chat_id, event_id }) => {
+                            let chat = crate::api::types::ChatRef {
+                                account_id: account.to_string(),
+                                network: kind,
+                                id: chat_id,
+                            };
+                            inbox.unstar(chat, event_id).await
                         }
                     };
                     if let Err(e) = result {

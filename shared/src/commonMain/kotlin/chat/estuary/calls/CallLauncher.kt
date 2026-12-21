@@ -30,6 +30,12 @@ interface CallLauncher {
 
     /** Opens WhatsApp chat [chat] in the WhatsApp app (to call from there). */
     fun openInWhatsApp(chat: ChatRef)
+
+    /**
+     * Joins the call of WhatsApp call link [link] with account [accountId], shown as [name];
+     * [video]: with the camera on (a video call's link).
+     */
+    fun joinWhatsAppLink(accountId: String, link: String, name: String, video: Boolean) = Unit
 }
 
 /** [CallLauncher] of an app that can't place calls yet: no call buttons. */

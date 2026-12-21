@@ -1079,6 +1079,20 @@ impl EstuaryCore {
         .await
     }
 
+    /// Deletes the chat's messages for the user (WhatsApp: synced to the phone), keeping the
+    /// chat in the list; `delete_chat`: the chat goes too, until a new message brings it back.
+    pub async fn clear_chat(&self, chat: ChatRef, delete_chat: bool) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared
+                .accounts
+                .get(&chat.account_id)?
+                .clear_chat(&chat.id, delete_chat)
+                .await
+        })
+        .await
+    }
+
     /// Messages of a chat deleted for the user (to leave out of its timeline).
     pub async fn hidden_messages(&self, chat: ChatRef) -> Result<Vec<String>, CoreError> {
         let shared = self.shared.clone();

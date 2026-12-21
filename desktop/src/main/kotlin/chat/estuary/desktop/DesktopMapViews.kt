@@ -82,6 +82,7 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.skiko.GraphicsApi
 import org.maplibre.compose.camera.CameraFit
+import org.maplibre.compose.camera.DpPadding
 import org.maplibre.compose.camera.CameraPosition
 import org.maplibre.compose.camera.CameraUpdate
 import org.maplibre.compose.map.DefaultMapRuntime
@@ -214,7 +215,7 @@ internal class DesktopMapViews(private val app: DesktopApp) : MapViews {
                                         west = places.minOf { it.longitude }, south = places.minOf { it.latitude },
                                         east = places.maxOf { it.longitude }, north = places.maxOf { it.latitude },
                                     )
-                                    state.animateCameraToBounds(box, CameraFit(fitPadding = org.maplibre.compose.util.DpPadding(96.dp)))
+                                    state.animateCameraToBounds(box, CameraFit(margin = DpPadding(96.dp, 96.dp, 96.dp, 96.dp)))
                                 }
                             }
                         }
@@ -322,7 +323,7 @@ internal class DesktopMapViews(private val app: DesktopApp) : MapViews {
                         )
                         Button(
                             onClick = { onSend(center.latitude, center.longitude, name.trim().ifEmpty { null }) },
-                            enabled = !state.isCameraMoving,
+                            enabled = !state.cameraMotion.inProgress,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(Res.string.location_send_pin)) }
                         Spacer(Modifier.height(4.dp))

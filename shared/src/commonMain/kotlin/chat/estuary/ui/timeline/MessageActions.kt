@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
@@ -112,7 +113,7 @@ fun TimelineEvent.plainText(): String? = when (val body = (content as? EventCont
  */
 enum class MessageCommand {
     Reply, Copy, Translate, Link, Edit, Retry, Discard, Thread, ReplyPrivately, DeleteForMe, Star,
-    Forward, Save, SaveSticker, Select, Pin, Info, History, Source, Delete,
+    Forward, Save, SaveSticker, Select, Pin, Info, History, Source, Report, Delete,
 
     /** Reacting (the menu's row of emoji, not one of its rows): `/react` without an emoji. */
     React,
@@ -151,6 +152,8 @@ fun messageActions(
     onReplyPrivately: (() -> Unit)? = null,
     /** "Message info": when it was sent, who received and read it. */
     onInfo: (() -> Unit)? = null,
+    /** WhatsApp groups that allow it: report someone's message to the admins. */
+    onReport: (() -> Unit)? = null,
     accountId: String = "",
 ): List<MessageAction> {
     val copyLabel = stringResource(Res.string.message_copy)
@@ -256,6 +259,9 @@ fun messageActions(
     }
     if (onSource != null && sent) {
         add(MessageCommand.Source, stringResource(Res.string.message_source), { Icon(painterResource(Res.drawable.ic_code), null) }, onSource)
+    }
+    if (onReport != null && sent && !event.isOwn) {
+        add(MessageCommand.Report, stringResource(Res.string.message_report_admins), { Icon(Icons.Default.Warning, null) }, onReport)
     }
     if (event.canDelete && sent && event.sendState == SendState.Sent) {
         add(MessageCommand.Delete, stringResource(Res.string.message_delete), { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }, onAskDelete)

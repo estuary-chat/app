@@ -292,6 +292,40 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX messages_by_expiry ON messages (json_extract(body, '$.expires_ms'))
         WHERE json_extract(body, '$.expires_ms') IS NOT NULL;
 ",
+    r"
+    -- 0.8.1: files that had expired on WhatsApp's servers and that the sender's phone uploaded
+    -- again (whatsapp-rust's media reupload): where they are now.
+    CREATE TABLE reuploads (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        direct_path TEXT NOT NULL,
+        PRIMARY KEY (chat, id)
+    ) WITHOUT ROWID;
+    -- The user's own messages WhatsApp holds until the time chosen (scheduled here or on the
+    -- phone): to list and call off, and to store as sent once they go out.
+    CREATE TABLE scheduled_out (
+        chat TEXT NOT NULL,
+        id TEXT NOT NULL,
+        reveal_key_id TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        message BLOB NOT NULL,
+        PRIMARY KEY (chat, id)
+    ) WITHOUT ROWID;
+    -- Scheduled messages others sent: sealed until WhatsApp sends their key at the time chosen
+    -- (then opened and stored like any message). Who sent them, to where, and the message.
+    CREATE TABLE sealed (
+        reveal_key_id TEXT PRIMARY KEY NOT NULL,
+        chat TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        sender_alt TEXT,
+        from_me INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        push_name TEXT NOT NULL,
+        timestamp_ms INTEGER NOT NULL,
+        message BLOB NOT NULL
+    ) WITHOUT ROWID;
+",
 ];
 
 /// The link preview a text message came with.
@@ -488,6 +522,24 @@ pub(crate) enum StoredBody {
     Unsupported {
         kind: String,
     },
+    /// Someone's scheduled message, still sealed: it shows at `at_ms`, when the message itself
+    /// replaces this. Not a chat's latest message.
+    Scheduled {
+        #[serde(default)]
+        at_ms: i64,
+    },
+    /// An invitation to a group, sent as a message (WhatsApp's "group invite" card).
+    GroupInvite {
+        group: String,
+        #[serde(default)]
+        name: String,
+        code: String,
+        /// Unix seconds; 0 when it doesn't say.
+        #[serde(default)]
+        expiration: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+    },
     /// A shared sticker pack (its file loads from the message's media reference).
     StickerPack {
         id: String,
@@ -552,6 +604,12 @@ pub(crate) enum StoredGroupEvent {
         description: Option<String>,
     },
     Created,
+    /// The chat's shared theme set (or removed: `cleared`) by `by`. In direct chats too.
+    ThemeChanged {
+        by: String,
+        #[serde(default)]
+        cleared: bool,
+    },
 }
 
 impl StoredGroupEvent {
@@ -564,6 +622,7 @@ impl StoredGroupEvent {
             | Self::Removed { people }
             | Self::Promoted { people }
             | Self::Demoted { people } => people,
+            Self::ThemeChanged { by, .. } => std::slice::from_ref(by),
             Self::Renamed { .. } | Self::Described { .. } | Self::Created => &[],
         }
     }
@@ -707,6 +766,43 @@ pub(crate) struct ContactRow {
 
 /// What a reply needs to know about the message it quotes.
 #[derive(Debug, Clone, PartialEq)]
+/// One of the user's messages WhatsApp holds until `at_ms` (see `scheduled`).
+pub(crate) struct ScheduledOutRow {
+    pub(crate) chat: String,
+    pub(crate) id: String,
+    pub(crate) reveal_key_id: String,
+    pub(crate) at_ms: i64,
+    /// What it says, to list it.
+    pub(crate) text: String,
+    /// The message itself (protobuf), to store once it goes out.
+    pub(crate) message: Vec<u8>,
+}
+
+fn scheduled_out_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduledOutRow> {
+    Ok(ScheduledOutRow {
+        chat: r.get(0)?,
+        id: r.get(1)?,
+        reveal_key_id: r.get(2)?,
+        at_ms: r.get(3)?,
+        text: r.get(4)?,
+        message: r.get(5)?,
+    })
+}
+
+/// A sealed scheduled message, kept until its key comes (see `scheduled`).
+pub(crate) struct SealedRow {
+    pub(crate) reveal_key_id: String,
+    pub(crate) chat: String,
+    pub(crate) sender: String,
+    pub(crate) sender_alt: Option<String>,
+    pub(crate) from_me: bool,
+    pub(crate) id: String,
+    pub(crate) push_name: String,
+    pub(crate) timestamp_ms: i64,
+    /// The message as it came (protobuf), sealed.
+    pub(crate) message: Vec<u8>,
+}
+
 pub(crate) struct QuotedRow {
     pub(crate) sender: String,
     pub(crate) wire_sender: String,
@@ -765,6 +861,8 @@ pub(crate) enum Inserted {
     /// Replaced a "waiting for this message" placeholder, or gave a group message stored without
     /// its sender the sender.
     Replaced,
+    /// Replaced a scheduled message's placeholder: it arrives now, so it's new to the chat list.
+    Revealed,
     Duplicate,
 }
 
@@ -1015,9 +1113,13 @@ impl MessageStore {
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let outcome = insert_tx(&tx, &message, counts_as_unread)?;
-                // Group events (see `StoredBody::Group`) leave the chat as it was.
-                let event = matches!(message.body, StoredBody::Group { .. });
-                if outcome == Inserted::New && !event {
+                // Group events (see `StoredBody::Group`) leave the chat as it was, and so does a
+                // scheduled message's placeholder: the chat moves up, unread, when it's revealed.
+                let event = matches!(
+                    message.body,
+                    StoredBody::Group { .. } | StoredBody::Scheduled { .. }
+                );
+                if matches!(outcome, Inserted::New | Inserted::Revealed) && !event {
                     touch_chat(&tx, &message.chat, message.is_group, message.timestamp_ms)?;
                     if counts_as_unread {
                         tx.execute(
@@ -1129,7 +1231,10 @@ impl MessageStore {
                                 jid.clone()
                             };
                         }
-                        if insert_tx(&tx, &message, false)? == Inserted::New {
+                        if matches!(
+                            insert_tx(&tx, &message, false)?,
+                            Inserted::New | Inserted::Revealed
+                        ) {
                             touch_chat(&tx, &jid, chat.is_group, message.timestamp_ms)?;
                         }
                     }
@@ -1559,6 +1664,14 @@ impl MessageStore {
 
     /// Whether `chat` is muted at `now_ms`.
     pub(crate) async fn is_muted(&self, chat: &str, now_ms: i64) -> Result<bool, CoreError> {
+        self.mute_end(chat)
+            .await
+            .map(|until| until.is_some_and(|until| until == -1 || until > now_ms))
+    }
+
+    /// When `chat`'s mute ends (Unix ms; -1: when unmuted), `None` if it was never muted. A mute
+    /// that ended may still be there.
+    pub(crate) async fn mute_end(&self, chat: &str) -> Result<Option<i64>, CoreError> {
         let chat = chat.to_owned();
         self.db
             .call(move |conn| {
@@ -1569,9 +1682,7 @@ impl MessageStore {
                 )
                 .optional()
             })
-            .await
-            .map(|until| until.is_some_and(|until| until == -1 || until > now_ms))
-    }
+            .await}
 
     pub(crate) async fn set_chat_flags(
         &self,
@@ -1940,6 +2051,60 @@ impl MessageStore {
         Ok(linked)
     }
 
+    /// Identities that hold more than one LID, with their forms: several people merged into one
+    /// (each person has one LID). 0.8.0 did that on group calls (see [`would_join_two_people`]).
+    pub(crate) async fn merged_people(&self) -> Result<Vec<(String, Vec<String>)>, CoreError> {
+        self
+            .db
+            .call(|conn| {
+                let ids = conn
+                    .prepare(
+                        "SELECT id FROM identities GROUP BY id
+                         HAVING SUM(substr(wire, instr(wire, '@') + 1) LIKE '%lid') > 1",
+                    )?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut wires_of = conn.prepare("SELECT wire FROM identities WHERE id = ?1")?;
+                ids.into_iter()
+                    .map(|id| {
+                        let wires = wires_of
+                            .query_map([&id], |r| r.get::<_, String>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        Ok((id, wires))
+                    })
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    /// Undoes a merge of several people into identity `old`: each list in `people` is one
+    /// person's forms. Each gets an id of their own again (their phone number, else their LID;
+    /// whoever has `old` among their forms keeps it, and ids made the usual way come back as they
+    /// were, so pins, mutes and drafts stored under them return too). What the merge moved goes
+    /// back by how WhatsApp addressed it: messages by `wire_chat` and `wire_sender`; reactions,
+    /// receipts, deliveries and votes in direct chats by their message. Names start over: the
+    /// latest name each sent with a message, and the phone's contacts (WhatsApp's own names come
+    /// with the next sync of its contacts). Returns how many people were split off.
+    pub(crate) async fn split_identity(
+        &self,
+        old: String,
+        people: Vec<Vec<String>>,
+    ) -> Result<usize, CoreError> {
+        let split = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let split = split_identity_tx(&tx, &old, &people)?;
+                tx.commit()?;
+                Ok(split)
+            })
+            .await?;
+        if split > 0 {
+            self.changed("");
+        }
+        Ok(split)
+    }
+
     /// Records that `reader` read messages `ids` of `chat` (the first time counts).
     pub(crate) async fn add_read_receipts(
         &self,
@@ -2277,6 +2442,237 @@ impl MessageStore {
         self.changed(chat);
         Ok(())
     }
+
+    /// Deletes `chat`'s messages up to `upto_ms` and what hangs on them (reactions, receipts,
+    /// votes, …), as clearing the chat on the phone does. `forget`: the chat goes from the list
+    /// too, as deleting it does (a new message brings it back). Returns whether anything went.
+    pub(crate) async fn clear_chat(
+        &self,
+        chat: &str,
+        upto_ms: i64,
+        forget: bool,
+    ) -> Result<bool, CoreError> {
+        let chat_owned = chat.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let chat = chat_owned.as_str();
+                let mut gone = tx.execute(
+                    "DELETE FROM messages WHERE chat = ?1 AND timestamp_ms <= ?2",
+                    params![chat, upto_ms],
+                )?;
+                // What belonged to the messages deleted.
+                for (table, column) in [
+                    ("receipts", "id"),
+                    ("deliveries", "id"),
+                    ("reactions", "target"),
+                    ("poll_votes", "poll"),
+                    ("pins", "id"),
+                    ("edits", "id"),
+                    ("pending_revokes", "id"),
+                    ("reuploads", "id"),
+                ] {
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE chat = ?1 AND {column} NOT IN
+                                 (SELECT id FROM messages WHERE chat = ?1)"
+                        ),
+                        [chat],
+                    )?;
+                }
+                let left: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE chat = ?1",
+                    [chat],
+                    |r| r.get(0),
+                )?;
+                if forget && left == 0 {
+                    gone += tx.execute("DELETE FROM chats WHERE jid = ?1", [chat])?;
+                } else {
+                    tx.execute(
+                        "UPDATE chats SET unread_count = 0, unread_mentions = 0, marked_unread = 0
+                         WHERE jid = ?1",
+                        [chat],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(gone > 0)
+            })
+            .await?;
+        self.changed(chat);
+        Ok(changed)
+    }
+
+    /// Notes one of the user's messages WhatsApp holds until its time (see `scheduled`).
+    pub(crate) async fn put_scheduled_out(&self, row: ScheduledOutRow) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO scheduled_out (chat, id, reveal_key_id, at_ms, text, message)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![row.chat, row.id, row.reveal_key_id, row.at_ms, row.text, row.message],
+                )
+            })
+            .await
+            .map(drop)}
+
+    /// The user's messages WhatsApp holds in `chat`, soonest first.
+    pub(crate) async fn scheduled_out(&self, chat: &str) -> Result<Vec<ScheduledOutRow>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT chat, id, reveal_key_id, at_ms, text, message FROM scheduled_out
+                     WHERE chat = ?1 ORDER BY at_ms",
+                )?;
+                stmt.query_map([chat], scheduled_out_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await}
+
+    /// Takes (and forgets) the held message `id` of `chat`, or (`id` `None`) the one with
+    /// `reveal_key_id`.
+    pub(crate) async fn take_scheduled_out(
+        &self,
+        chat_id: Option<(&str, &str)>,
+        reveal_key_id: Option<&str>,
+    ) -> Result<Option<ScheduledOutRow>, CoreError> {
+        let key = chat_id.map(|(c, i)| (c.to_owned(), i.to_owned()));
+        let reveal = reveal_key_id.map(ToOwned::to_owned);
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let row = match (&key, &reveal) {
+                    (Some((chat, id)), _) => tx
+                        .query_row(
+                            "SELECT chat, id, reveal_key_id, at_ms, text, message FROM scheduled_out
+                             WHERE chat = ?1 AND id = ?2",
+                            params![chat, id],
+                            scheduled_out_row,
+                        )
+                        .optional()?,
+                    (None, Some(reveal)) => tx
+                        .query_row(
+                            "SELECT chat, id, reveal_key_id, at_ms, text, message FROM scheduled_out
+                             WHERE reveal_key_id = ?1",
+                            [reveal],
+                            scheduled_out_row,
+                        )
+                        .optional()?,
+                    (None, None) => None,
+                };
+                if let Some(row) = &row {
+                    tx.execute(
+                        "DELETE FROM scheduled_out WHERE chat = ?1 AND id = ?2",
+                        params![row.chat, row.id],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(row)
+            })
+            .await}
+
+    /// Keeps a sealed scheduled message until its key comes (see `scheduled`).
+    pub(crate) async fn put_sealed(&self, sealed: SealedRow) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO sealed (reveal_key_id, chat, sender, sender_alt,
+                         from_me, id, push_name, timestamp_ms, message)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        sealed.reveal_key_id,
+                        sealed.chat,
+                        sealed.sender,
+                        sealed.sender_alt,
+                        sealed.from_me,
+                        sealed.id,
+                        sealed.push_name,
+                        sealed.timestamp_ms,
+                        sealed.message,
+                    ],
+                )
+            })
+            .await
+            .map(drop)}
+
+    /// The sealed message `reveal_key_id` names, forgotten here (it's opened now).
+    pub(crate) async fn take_sealed(&self, reveal_key_id: &str) -> Result<Option<SealedRow>, CoreError> {
+        let key = reveal_key_id.to_owned();
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let row = tx
+                    .query_row(
+                        "SELECT reveal_key_id, chat, sender, sender_alt, from_me, id, push_name,
+                                timestamp_ms, message
+                         FROM sealed WHERE reveal_key_id = ?1",
+                        [&key],
+                        |r| {
+                            Ok(SealedRow {
+                                reveal_key_id: r.get(0)?,
+                                chat: r.get(1)?,
+                                sender: r.get(2)?,
+                                sender_alt: r.get(3)?,
+                                from_me: r.get(4)?,
+                                id: r.get(5)?,
+                                push_name: r.get(6)?,
+                                timestamp_ms: r.get(7)?,
+                                message: r.get(8)?,
+                            })
+                        },
+                    )
+                    .optional()?;
+                tx.execute("DELETE FROM sealed WHERE reveal_key_id = ?1", [&key])?;
+                tx.commit()?;
+                Ok(row)
+            })
+            .await}
+
+    /// Where the file of message `id` is since its sender's phone uploaded it again, if it did.
+    pub(crate) async fn reupload_path(&self, chat: &str, id: &str) -> Result<Option<String>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT direct_path FROM reuploads WHERE chat = ?1 AND id = ?2",
+                    params![chat, id],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await}
+
+    /// Notes where the file of message `id` is now (see [`Self::reupload_path`]).
+    pub(crate) async fn set_reupload_path(
+        &self,
+        chat: &str,
+        id: &str,
+        direct_path: &str,
+    ) -> Result<(), CoreError> {
+        let (chat, id, path) = (chat.to_owned(), id.to_owned(), direct_path.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO reuploads (chat, id, direct_path) VALUES (?1, ?2, ?3)",
+                    params![chat, id, path],
+                )
+            })
+            .await
+            .map(drop)}
+
+    /// The time of `chat`'s newest message (Unix ms), `None` if it has none.
+    pub(crate) async fn last_message_ms(&self, chat: &str) -> Result<Option<i64>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT MAX(timestamp_ms) FROM messages WHERE chat = ?1",
+                    [chat],
+                    |r| r.get(0),
+                )
+            })
+            .await}
 
     /// The status of our message `id` in `chat`; `None` if we have no such message.
     pub(crate) async fn own_status(&self, chat: &str, id: &str) -> Result<Option<Status>, CoreError> {
@@ -2754,6 +3150,26 @@ impl MessageStore {
                 )
                 .optional()
                 .map(Option::flatten)
+            })
+            .await
+    }
+
+    /// Whether `id` is one of the user's contacts (a name from WhatsApp's contacts or the
+    /// phone's address book), not only someone who wrote.
+    pub(crate) async fn is_saved_contact(&self, id: &str) -> Result<bool, CoreError> {
+        let id = id.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    &format!(
+                        "SELECT COALESCE(phonebook_name, full_name) IS NOT NULL FROM contacts
+                         WHERE jid = {ID_OF_1}"
+                    ),
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()
+                .map(|saved| saved.unwrap_or(false))
             })
             .await
     }
@@ -3245,6 +3661,55 @@ const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
                                     m.forwarded
                              FROM messages m LEFT JOIN contacts k ON k.jid = m.sender";
 
+/// A LID form ("…@lid", "…@hosted.lid"): each person has one.
+pub(crate) fn is_lid_wire(wire: &str) -> bool {
+    wire.rsplit_once('@').is_some_and(|(_, server)| server.ends_with("lid"))
+}
+
+/// A phone-number form ("…@s.whatsapp.net", "…@hosted").
+fn is_pn_wire(wire: &str) -> bool {
+    wire.rsplit_once('@')
+        .is_some_and(|(_, server)| server == "s.whatsapp.net" || server == "hosted")
+}
+
+/// `wire` without its device or agent ("123:4@lid" → "123@lid"), as identities keep it.
+fn bare_wire(wire: &str) -> String {
+    match wire.rsplit_once('@') {
+        Some((user, server)) => {
+            let user = user.split([':', '.']).next().unwrap_or(user);
+            format!("{user}@{server}")
+        }
+        None => wire.to_owned(),
+    }
+}
+
+/// Whether linking `forms` with the identities `found` under them would make one person of two:
+/// two LIDs under one id (each person has exactly one), or two identities that each have a phone
+/// number already. Such a link is wrong data (0.8.0 paired a group call's creator with the
+/// number of whoever rang, and merged three people into one); it's left out. A second number
+/// joining a person (a number change) is fine.
+fn would_join_two_people(
+    tx: &Transaction<'_>,
+    found: &[String],
+    forms: &[String],
+) -> rusqlite::Result<bool> {
+    let mut wires_of = tx.prepare_cached("SELECT wire FROM identities WHERE id = ?1")?;
+    let mut lids: Vec<String> = forms.iter().filter(|f| is_lid_wire(f)).cloned().collect();
+    let mut numbered = 0;
+    for id in found {
+        let wires = wires_of
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if wires.iter().any(|w| is_pn_wire(w)) {
+            numbered += 1;
+        }
+        lids.extend(wires.into_iter().filter(|w| is_lid_wire(w)));
+    }
+    lids.sort();
+    lids.dedup();
+    Ok(lids.len() > 1 || numbered > 1)
+}
+
 /// See [`MessageStore::resolve`]. Returns the id and the ids merged into it.
 fn resolve_tx(tx: &Transaction<'_>, forms: &[String]) -> rusqlite::Result<(String, Vec<String>)> {
     let mut found: Vec<String> = Vec::new();
@@ -3259,6 +3724,24 @@ fn resolve_tx(tx: &Transaction<'_>, forms: &[String]) -> rusqlite::Result<(Strin
         {
             found.push(id);
         }
+    }
+    if forms.len() > 1 && would_join_two_people(tx, &found, forms)? {
+        // Not linked: each form keeps (or gets) a person of its own, and the LID's answers.
+        tracing::warn!("WhatsApp: a phone number and a LID of different people were not linked");
+        for form in forms {
+            tx.execute(
+                "INSERT OR IGNORE INTO identities (wire, id) VALUES (?1, ?1)",
+                [form],
+            )?;
+        }
+        let form = forms
+            .iter()
+            .find(|f| is_lid_wire(f))
+            .unwrap_or(&forms[0]);
+        let id = tx.query_row("SELECT id FROM identities WHERE wire = ?1", [form], |r| {
+            r.get(0)
+        })?;
+        return Ok((id, Vec::new()));
     }
     let Some(id) = found.first().cloned().or_else(|| forms.first().cloned()) else {
         return Ok((String::new(), Vec::new()));
@@ -3389,6 +3872,156 @@ fn merge_identity(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// See [`MessageStore::split_identity`].
+fn split_identity_tx(
+    tx: &Transaction<'_>,
+    old: &str,
+    people: &[Vec<String>],
+) -> rusqlite::Result<usize> {
+    // Each person's id: whoever has `old` keeps it, the others their number, else their LID.
+    let ids: Vec<String> = people
+        .iter()
+        .map(|forms| {
+            if forms.iter().any(|form| form == old) {
+                old.to_owned()
+            } else {
+                forms
+                    .iter()
+                    .find(|form| is_pn_wire(form))
+                    .or_else(|| forms.first())
+                    .cloned()
+                    .unwrap_or_else(|| old.to_owned())
+            }
+        })
+        .collect();
+    let split = ids.iter().filter(|id| *id != old).count();
+    if split == 0 {
+        return Ok(0);
+    }
+    for (forms, id) in people.iter().zip(&ids) {
+        for form in forms {
+            tx.execute(
+                "UPDATE identities SET id = ?2 WHERE wire = ?1",
+                params![form, id],
+            )?;
+        }
+    }
+    let owner_of = |wire: &str| -> Option<&String> {
+        let bare = bare_wire(wire);
+        people
+            .iter()
+            .zip(&ids)
+            .find(|(forms, _)| forms.contains(&bare))
+            .map(|(_, id)| id)
+    };
+
+    // Messages, by how WhatsApp addressed them. The direct chat's message ids, and whose chat
+    // each is in now, for what hangs off them below.
+    type Row = (i64, String, String, String, bool, String, String);
+    let rows: Vec<Row> = tx
+        .prepare(
+            "SELECT rowid, id, chat, sender, from_me, wire_chat, wire_sender FROM messages
+             WHERE chat = ?1 OR sender = ?1",
+        )?
+        .query_map([old], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut chat_of_message: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    {
+        let mut update =
+            tx.prepare("UPDATE OR IGNORE messages SET chat = ?2, sender = ?3 WHERE rowid = ?1")?;
+        for (rowid, id, chat, sender, from_me, wire_chat, wire_sender) in rows {
+            let new_chat = if chat == old {
+                owner_of(&wire_chat).cloned().unwrap_or_else(|| chat.clone())
+            } else {
+                chat.clone()
+            };
+            let new_sender = if sender == old && !from_me {
+                owner_of(&wire_sender).cloned().unwrap_or_else(|| sender.clone())
+            } else {
+                sender.clone()
+            };
+            if chat == old {
+                chat_of_message.insert(id, new_chat.clone());
+            }
+            if new_chat != chat || new_sender != sender {
+                update.execute(params![rowid, new_chat, new_sender])?;
+            }
+        }
+    }
+
+    // Reactions, receipts, deliveries and votes in the direct chat follow their message; the
+    // other person in them (who reacted, read, received, voted) is whoever the chat is with now.
+    // In groups who that was can't be told any more: those stay with `old`.
+    for (table, message, person) in [
+        ("reactions", "target", "sender"),
+        ("receipts", "id", "reader"),
+        ("deliveries", "id", "recipient"),
+        ("poll_votes", "poll", "voter"),
+    ] {
+        let rows: Vec<(String, String)> = tx
+            .prepare(&format!("SELECT {message}, {person} FROM {table} WHERE chat = ?1"))?
+            .query_map([old], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut update = tx.prepare(&format!(
+            "UPDATE OR IGNORE {table} SET chat = ?4, {person} = ?5
+             WHERE chat = ?1 AND {message} = ?2 AND {person} = ?3"
+        ))?;
+        for (target, who) in rows {
+            let Some(chat) = chat_of_message.get(&target).filter(|chat| *chat != old) else {
+                continue;
+            };
+            let new_who = if who == old { chat.clone() } else { who.clone() };
+            update.execute(params![old, target, who, chat, new_who])?;
+        }
+    }
+
+    // Each person's direct chat, as recent as its latest message (unread counts stay with `old`:
+    // what was read in the merged chat can't be told apart); none for one with no messages.
+    for id in &ids {
+        let latest: Option<i64> = tx.query_row(
+            "SELECT MAX(timestamp_ms) FROM messages WHERE chat = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        match latest {
+            Some(latest) => {
+                tx.execute(
+                    "INSERT INTO chats (jid, is_group, last_activity_ms) VALUES (?1, 0, ?2)
+                     ON CONFLICT (jid) DO UPDATE SET last_activity_ms = excluded.last_activity_ms",
+                    params![id, latest],
+                )?;
+            }
+            None => {
+                tx.execute("DELETE FROM chats WHERE jid = ?1 AND is_group = 0", [id])?;
+            }
+        }
+    }
+
+    // Names start over: the merge kept only one person's. The latest each sent with a message,
+    // and the phone's contacts; WhatsApp's own come back with its next contacts sync.
+    for id in &ids {
+        let push_name: Option<String> = tx
+            .query_row(
+                "SELECT sender_name FROM messages
+                 WHERE sender = ?1 AND from_me = 0 AND sender_name IS NOT NULL
+                 ORDER BY timestamp_ms DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.execute(
+            "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, NULL, ?2)
+             ON CONFLICT (jid) DO UPDATE SET full_name = NULL, push_name = excluded.push_name",
+            params![id, push_name],
+        )?;
+        refresh_phonebook_name(tx, id)?;
+    }
+    Ok(split)
+}
+
 /// Like [`set_contact_tx`], but only fills in names not known yet.
 fn fill_contact_tx(
     conn: &Connection,
@@ -3510,11 +4143,20 @@ fn insert_tx(
             )?;
             Ok(Inserted::New)
         }
-        Some(old) if m.body != StoredBody::Pending && parse_body(&old) == StoredBody::Pending => {
+        Some(old)
+            if m.body != StoredBody::Pending
+                && matches!(
+                    parse_body(&old),
+                    StoredBody::Pending | StoredBody::Scheduled { .. }
+                ) =>
+        {
+            // A scheduled message is dated when it shows, not when it came sealed.
+            let revealed = matches!(parse_body(&old), StoredBody::Scheduled { .. });
             tx.execute(
                 "UPDATE messages SET body = ?4, media = ?5,
                      sender_name = COALESCE(?6, sender_name), reply_to = COALESCE(?7, reply_to),
-                     forwarded = ?8
+                     forwarded = ?8,
+                     timestamp_ms = CASE WHEN ?9 THEN ?10 ELSE timestamp_ms END
                  WHERE chat = ?1 AND sender = ?2 AND id = ?3",
                 params![
                     m.chat,
@@ -3524,10 +4166,16 @@ fn insert_tx(
                     m.media,
                     m.sender_name,
                     reply_to,
-                    m.forwarded
+                    m.forwarded,
+                    revealed,
+                    m.timestamp_ms
                 ],
             )?;
-            Ok(Inserted::Replaced)
+            Ok(if revealed {
+                Inserted::Revealed
+            } else {
+                Inserted::Replaced
+            })
         }
         Some(_) if sender_found => Ok(Inserted::Replaced),
         Some(_) => Ok(Inserted::Duplicate),
@@ -3586,7 +4234,8 @@ fn with_latest(conn: &Connection, mut chat: ChatRow) -> rusqlite::Result<ChatRow
     chat.latest = conn
         .query_row(
             &format!(
-                "{MESSAGE_QUERY} WHERE m.chat = ?1 AND json_extract(m.body, '$.type') IS NOT 'group'
+                "{MESSAGE_QUERY} WHERE m.chat = ?1
+                     AND COALESCE(json_extract(m.body, '$.type'), '') NOT IN ('group', 'scheduled')
                  ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
             ),
             [&chat.jid],
@@ -3735,6 +4384,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scheduled_placeholders_wait_quietly_until_revealed() {
+        let store = store("scheduled").await;
+        store.insert(message(PN, "a", 10, false), true).await.unwrap();
+        let mut waiting = message(PN, "s", 20, false);
+        waiting.body = StoredBody::Scheduled { at_ms: 90 };
+        assert_eq!(store.insert(waiting, true).await.unwrap(), Inserted::New);
+        // Not unread, not newer, not the latest: it hasn't arrived yet.
+        let chat = store.chats(10).await.unwrap().remove(0);
+        assert_eq!(chat.unread_count, 1);
+        assert_eq!(chat.last_activity_ms, Some(10));
+        assert_eq!(chat.latest.unwrap().id, "a");
+        // Revealed: the message, dated then, as any new one.
+        assert_eq!(
+            store.insert(message(PN, "s", 90, false), true).await.unwrap(),
+            Inserted::Revealed
+        );
+        let chat = store.chats(10).await.unwrap().remove(0);
+        assert_eq!(chat.unread_count, 2);
+        assert_eq!(chat.last_activity_ms, Some(90));
+        let latest = chat.latest.unwrap();
+        assert_eq!((latest.id.as_str(), latest.timestamp_ms), ("s", 90));
+        assert!(matches!(latest.body, StoredBody::Text { .. }));
+    }
+
+    #[tokio::test]
     async fn unread_receipts_paging_and_placeholders() {
         let store = store("basic").await;
         let mut changes = store.changes();
@@ -3853,6 +4527,153 @@ mod tests {
         assert_eq!(store.since(PN, (0, 0)).await.unwrap().len(), 2);
         // Both forms now resolve to the same id.
         assert_eq!(store.resolve(vec![LID.into()]).await.unwrap(), PN);
+    }
+
+    const PN_A: &str = "15550000001@s.whatsapp.net";
+    const LID_A: &str = "100000000000001@lid";
+    const PN_B: &str = "15550000002@s.whatsapp.net";
+    const LID_B: &str = "100000000000002@lid";
+    const PN_C: &str = "15550000003@s.whatsapp.net";
+    const LID_C: &str = "100000000000003@lid";
+
+    #[tokio::test]
+    async fn two_people_are_never_linked_into_one() {
+        let store = store("two-people").await;
+        let a = store.resolve(vec![PN_A.into(), LID_A.into()]).await.unwrap();
+        let b = store.resolve(vec![PN_B.into(), LID_B.into()]).await.unwrap();
+        let c = store.resolve(vec![PN_C.into()]).await.unwrap();
+        // A's LID with B's number (0.8.0's group-call offer): two LIDs, so not linked.
+        assert_eq!(store.resolve(vec![PN_B.into(), LID_A.into()]).await.unwrap(), a);
+        // A's LID with C's number: two people with a number each.
+        assert_eq!(store.resolve(vec![PN_C.into(), LID_A.into()]).await.unwrap(), a);
+        assert_eq!(store.resolve(vec![PN_B.into()]).await.unwrap(), b);
+        assert_eq!(store.resolve(vec![PN_C.into()]).await.unwrap(), c);
+        assert_eq!(store.resolve(vec![LID_A.into()]).await.unwrap(), a);
+        assert!(store.merged_people().await.unwrap().is_empty());
+        // A new LID for C (C had none) still links, and so does a new number for A.
+        assert_eq!(store.resolve(vec![PN_C.into(), LID_C.into()]).await.unwrap(), c);
+        let new_number = "15550000009@s.whatsapp.net";
+        assert_eq!(store.resolve(vec![new_number.into(), LID_A.into()]).await.unwrap(), a);
+    }
+
+    #[tokio::test]
+    async fn people_merged_by_a_group_call_are_split_again() {
+        const GROUP: &str = "120363000000000001@g.us";
+        let store = store("split").await;
+        store
+            .set_phonebook(vec![
+                (PN_A.into(), "Asha".into()),
+                (PN_B.into(), "Bilal".into()),
+                (PN_C.into(), "Chen".into()),
+            ])
+            .await
+            .unwrap();
+        let mut ids = Vec::new();
+        for (pn, lid, name) in [(PN_A, LID_A, "A"), (PN_B, LID_B, "B"), (PN_C, LID_C, "C")] {
+            let id = store.resolve(vec![pn.into(), lid.into()]).await.unwrap();
+            // Their direct chat, as WhatsApp addressed it (B's by LID), a reply from us, a
+            // reaction and a receipt in it, and a message of theirs in a group (from a device).
+            let wire = if name == "B" { lid } else { pn };
+            let mut theirs = message(&id, &format!("{name}-dm"), 10, false);
+            theirs.wire_chat = wire.into();
+            theirs.wire_sender = wire.into();
+            theirs.sender_name = Some(format!("{name} push"));
+            store.insert(theirs, false).await.unwrap();
+            let mut ours = message(&id, &format!("{name}-reply"), 20, true);
+            ours.wire_chat = wire.into();
+            store.insert(ours, false).await.unwrap();
+            store
+                .set_reaction(&id, &format!("{name}-reply"), &id, Some("👍".into()), 21)
+                .await
+                .unwrap();
+            store
+                .add_read_receipts(&id, vec![format!("{name}-reply")], id.clone(), 22)
+                .await
+                .unwrap();
+            let device = format!("{}:3@lid", lid.trim_end_matches("@lid"));
+            store
+                .insert(
+                    NewMessage {
+                        sender: id.clone(),
+                        wire_sender: device,
+                        is_group: true,
+                        ..message(GROUP, &format!("{name}-group"), 30, false)
+                    },
+                    false,
+                )
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+
+        // What 0.8.0 did: B and C folded into A.
+        store
+            .database()
+            .call(|conn| {
+                let tx = conn.transaction()?;
+                merge_identity(&tx, PN_B, PN_A)?;
+                merge_identity(&tx, PN_C, PN_A)?;
+                tx.commit()
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.chats(10).await.unwrap().len(), 2);
+        let merged = store.merged_people().await.unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, PN_A);
+
+        let people = vec![
+            vec![LID_A.into(), PN_A.into()],
+            vec![LID_B.into(), PN_B.into()],
+            vec![LID_C.into(), PN_C.into()],
+        ];
+        assert_eq!(store.split_identity(PN_A.into(), people).await.unwrap(), 2);
+        assert!(store.merged_people().await.unwrap().is_empty());
+        assert_eq!(store.resolve(vec![LID_B.into()]).await.unwrap(), PN_B);
+        assert_eq!(store.resolve(vec![LID_C.into()]).await.unwrap(), PN_C);
+
+        let chats = store.chats(10).await.unwrap();
+        assert_eq!(chats.len(), 4);
+        for (id, name, letter) in [(PN_A, "Asha", "A"), (PN_B, "Bilal", "B"), (PN_C, "Chen", "C")] {
+            let chat = chats.iter().find(|c| c.jid == id).unwrap();
+            assert_eq!(chat.name.as_deref(), Some(name));
+            let ids: Vec<String> = store
+                .since(id, (0, 0))
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|m| m.id)
+                .collect();
+            assert_eq!(ids, [format!("{letter}-dm"), format!("{letter}-reply")]);
+            let reactions = store
+                .reactions(id, vec![format!("{letter}-reply")])
+                .await
+                .unwrap();
+            assert_eq!(reactions.len(), 1);
+            assert_eq!(reactions[0].sender, id);
+            let receipts = store
+                .read_receipts(id, vec![format!("{letter}-reply")])
+                .await
+                .unwrap();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0].reader, id);
+        }
+        let in_group: Vec<(String, String)> = store
+            .since(GROUP, (0, 0))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.id, m.sender))
+            .collect();
+        assert_eq!(
+            in_group,
+            [
+                ("A-group".to_owned(), PN_A.to_owned()),
+                ("B-group".to_owned(), PN_B.to_owned()),
+                ("C-group".to_owned(), PN_C.to_owned()),
+            ]
+        );
+        assert_eq!(ids, [PN_A, PN_B, PN_C]);
     }
 
     fn query(text: &str) -> MessageQuery {
@@ -4182,10 +5003,8 @@ mod tests {
         let store = store("receipts").await;
         let group = "123@g.us";
         let alice = store.resolve(vec![PN.into()]).await.unwrap();
-        let bob = store
-            .resolve(vec!["15550000002@s.whatsapp.net".into()])
-            .await
-            .unwrap();
+        // Known by a LID only, for now.
+        let bob = store.resolve(vec![LID.into()]).await.unwrap();
         store
             .set_contact(&alice, Some("Alice".into()), None)
             .await
@@ -4253,9 +5072,9 @@ mod tests {
                 .is_none()
         );
 
-        // Bob turns out to be Alice's other form: his deliveries become hers (hers stay).
+        // Bob turns out to be Alice's LID: his deliveries become hers (hers stay).
         store
-            .resolve(vec![PN.into(), "15550000002@s.whatsapp.net".into()])
+            .resolve(vec![PN.into(), LID.into()])
             .await
             .unwrap();
         let info = store.message_receipts(group, "m1").await.unwrap().unwrap();

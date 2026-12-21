@@ -9,7 +9,15 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.SharingStarted
-import chat.estuary.core.typingFlow
+import chat.estuary.core.PersonPresence
+import chat.estuary.core.WhatsAppHeldMessage
+import chat.estuary.resources.Res
+import chat.estuary.resources.scheduled_whatsapp_for
+import chat.estuary.ui.common.with
+import chat.estuary.platform.epochMillis
+import chat.estuary.core.TypingActivity
+import chat.estuary.core.presenceFlow
+import chat.estuary.core.typingActivityFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import chat.estuary.core.ChatRef
@@ -162,24 +170,94 @@ class TimelineViewModel(
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** A WhatsApp group's details, read once when the chat opens (`null` elsewhere). */
+    private val groupDetails = viewModelScope.async {
+        if (chat.network != NetworkKind.WHATS_APP || isDirect || threadRoot != null) {
+            null
+        } else {
+            try {
+                holder.get().chatDetails(chat)
+            } catch (_: CoreException) {
+                null
+            }
+        }
+    }
+
     /**
      * A WhatsApp group where only admins may send messages and the user isn't one: the composer
      * says so and only runs commands. Read once when the chat opens.
      */
-    val onlyAdminsPost: StateFlow<Boolean> = flow {
-        if (chat.network != NetworkKind.WHATS_APP || isDirect || threadRoot != null) {
-            emit(false)
-        } else {
-            emit(!holder.get().chatDetails(chat).can.send)
-        }
-    }
+    val onlyAdminsPost: StateFlow<Boolean> = flow { emit(groupDetails.await()?.can?.send == false) }
         .catch { emit(false) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** Names of the others typing; followed only while the chat is on screen. */
-    val typing: StateFlow<List<String>> = flow { emitAll(opened.await().typingFlow()) }
-        .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
+    /** A WhatsApp group whose members may report messages to its admins. Read once when the chat opens. */
+    val adminReports: StateFlow<Boolean> = flow { emit(groupDetails.await()?.adminReports == true) }
+        .catch { emit(false) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** Who else is typing or recording a voice message; followed only while the chat is on screen. */
+    val typing: StateFlow<TypingActivity> = flow { emitAll(opened.await().typingActivityFlow()) }
+        .catch { emit(TypingActivity(emptyList(), emptyList())) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), TypingActivity(emptyList(), emptyList()))
+
+    /** Direct chats (WhatsApp): the other person online, or when last seen; `null` if unknown. */
+    val presence: StateFlow<PersonPresence?> = flow<PersonPresence?> { emitAll(opened.await().presenceFlow()) }
+        .catch { emit(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), null)
+
+    /** WhatsApp: the user's messages WhatsApp keeps to send later in this chat, soonest first. */
+    private val _held = MutableStateFlow<List<WhatsAppHeldMessage>>(emptyList())
+    val held: StateFlow<List<WhatsAppHeldMessage>> = _held.asStateFlow()
+    private var heldJob: Job? = null
+
+    /** Reads [held] again, and again each time the soonest is due (it goes into the chat then). */
+    private fun loadHeld() {
+        if (chat.network != NetworkKind.WHATS_APP || threadRoot != null) return
+        heldJob?.cancel()
+        heldJob = viewModelScope.launch {
+            while (true) {
+                val list = try {
+                    holder.get().whatsappHeldMessages(chat)
+                } catch (_: CoreException) {
+                    return@launch
+                }
+                _held.value = list
+                val next = list.minOfOrNull { it.atMs } ?: return@launch
+                delay((next - epochMillis()).coerceAtLeast(0) + HELD_RECHECK_MS)
+            }
+        }
+    }
+
+    /**
+     * Has WhatsApp keep [message] and send it at [atMs] (Unix ms), even with Estuary closed.
+     * `false` (with why under the chat) if WhatsApp won't, as where it doesn't offer it yet.
+     */
+    suspend fun scheduleOnWhatsApp(message: ComposedMessage, atMs: Long): Boolean = try {
+        holder.get().whatsappScheduleMessage(chat, message.body, message.mentions, atMs)
+        _state.update { it.copy(replyTo = null, keyboardTarget = null) }
+        loadHeld()
+        notice(Res.string.scheduled_whatsapp_for.with(scheduledTime(atMs)))
+        true
+    } catch (e: CoreException) {
+        _state.update { it.copy(error = e.userMessage()) }
+        false
+    }
+
+    /** Calls off [message]: WhatsApp doesn't send it. */
+    fun unschedule(message: WhatsAppHeldMessage) {
+        viewModelScope.launch {
+            try {
+                holder.get().whatsappUnschedule(chat, message.id)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+            loadHeld()
+        }
+    }
+
+    /** Repeats "recording" to the others while a voice message is recorded. */
+    private var recordingJob: Job? = null
 
     /** When we last told the others we're typing (0: we aren't). */
     private var typingSentAt = 0L
@@ -227,6 +305,7 @@ class TimelineViewModel(
     }
 
     init {
+        loadHeld()
         // Pinned messages: now and (Matrix) whenever anyone pins, unpins or edits one.
         viewModelScope.launch {
             try {
@@ -459,6 +538,32 @@ class TimelineViewModel(
         pin(event.eventId ?: return, pinned)
     }
 
+    /** Reports [event] to the WhatsApp group's admins (not to WhatsApp). */
+    fun reportToAdmins(event: TimelineEvent, done: String) {
+        val eventId = event.eventId ?: return
+        viewModelScope.launch {
+            try {
+                holder.get().report(chat, eventId, "")
+                notice(done)
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
+    /** Pins [event] for [seconds] (WhatsApp: a day, a week or 30 days), or (`null`) until unpinned. */
+    fun pinFor(event: TimelineEvent, seconds: ULong?) {
+        val eventId = event.eventId ?: return
+        viewModelScope.launch {
+            try {
+                opened.await().pinFor(eventId, seconds)
+                loadPinned()
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e.userMessage()) }
+            }
+        }
+    }
+
     fun pin(eventId: String, pinned: Boolean) {
         viewModelScope.launch {
             try {
@@ -674,6 +779,33 @@ class TimelineViewModel(
         }
     }
 
+    /** A voice message is being recorded (or no longer): the others see "recording audio…" (WhatsApp). */
+    fun onRecording(recording: Boolean) {
+        recordingJob?.cancel()
+        recordingJob = null
+        if (recording) {
+            stopTyping()
+            recordingJob = viewModelScope.launch {
+                while (true) {
+                    try {
+                        opened.await().setRecording(true)
+                    } catch (_: CoreException) {
+                        // Best effort.
+                    }
+                    delay(TYPING_REPEAT_MS)
+                }
+            }
+        } else {
+            viewModelScope.launch {
+                try {
+                    opened.await().setRecording(false)
+                } catch (_: CoreException) {
+                    // Best effort.
+                }
+            }
+        }
+    }
+
     fun cancelReply() = _state.update { it.copy(replyTo = null, keyboardTarget = null) }
 
     /**
@@ -750,6 +882,8 @@ class TimelineViewModel(
     private companion object {
         const val MARK_READ_DEBOUNCE_MS = 750L
         const val TYPING_REPEAT_MS = 4_000L
+        /** How long after a held message is due its list is read again (it has gone out by then). */
+        const val HELD_RECHECK_MS = 30_000L
         const val TYPING_IDLE_MS = 5_000L
     }
 }

@@ -92,6 +92,24 @@
     <string name="scheduled_change_time">Change time</string>
     <string name="scheduled_retry">Try again</string>
     <string name="scheduled_delete">Delete</string>
+    <!-- Preferences: WhatsApp's clearing and deleting, both ways with the phone. -->
+    <string name="prefs_whatsapp_sync_deletes">Clear and delete WhatsApp chats with your phone</string>
+    <string name="prefs_whatsapp_sync_deletes_summary">Clear chat and Delete chat in chat info, and chats or messages you clear or delete on your phone, apply in both places. Off for now while Estuary is in testing, as a mistake would delete messages.</string>
+    <!-- "Send later" in a WhatsApp chat: who sends it at that time. -->
+    <string name="schedule_from_estuary">From Estuary</string>
+    <string name="schedule_on_whatsapp">On WhatsApp</string>
+    <string name="schedule_note_whatsapp">WhatsApp keeps it and sends it then, even with Estuary closed. It reaches the chat now, locked, and opens at that time. Text only, and not as a reply.</string>
+    <string name="schedule_whatsapp_reply">Replies can only be scheduled from Estuary.</string>
+    <string name="scheduled_whatsapp_for">Scheduled on WhatsApp for %1$s</string>
+    <!-- In the list of scheduled messages: one WhatsApp keeps. "On WhatsApp · Fri, 12 Dec, 09:00" -->
+    <string name="scheduled_on_whatsapp_for">On WhatsApp · %1$s</string>
+    <!-- Someone's message scheduled on WhatsApp, before its time: its text is locked until then. -->
+    <string name="content_scheduled">Scheduled message · arrives %1$s</string>
+    <!-- When WhatsApp doesn't say the time (it often doesn't, for others' messages). -->
+    <string name="content_scheduled_later">Scheduled message · arrives later</string>
+    <string name="scheduled_waiting_title">Scheduled message</string>
+    <string name="scheduled_waiting_text_later">This message was scheduled to arrive later; WhatsApp doesn't say when. WhatsApp doesn't show scheduled messages before their time, but this one has already reached this device, so Estuary shows that it's waiting.\n\nIts text stays locked until then: WhatsApp sends the key at that time, so nobody can read it sooner, Estuary included. It turns into the message when it arrives, and you're notified then.</string>
+    <string name="scheduled_waiting_text">This message was scheduled to arrive at %1$s. WhatsApp doesn't show scheduled messages before their time, but this one has already reached this device, so Estuary shows that it's waiting.\n\nIts text stays locked until then: WhatsApp sends the key at that time, so nobody can read it sooner, Estuary included. It turns into the message when it arrives, and you're notified then.</string>
     <!-- Chat info › Export chat -->
     <string name="export_title">Export chat</string>
     <string name="export_intro">Saves every message of this chat to a file, from the start. Long chats take a while: older messages are loaded first.</string>

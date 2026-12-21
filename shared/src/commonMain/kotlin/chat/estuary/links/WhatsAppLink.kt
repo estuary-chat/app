@@ -24,11 +24,14 @@ sealed interface WhatsAppLink {
 
     /** A WhatsApp channel (`https://whatsapp.com/channel/<code>`), to look at and follow. */
     data class Channel(val link: String) : WhatsAppLink
+
+    /** A WhatsApp call link (`https://call.whatsapp.com/voice/<token>`, or `/video/`), to join. */
+    data class CallLink(val link: String, val video: Boolean) : WhatsAppLink
 }
 
 /**
  * Reads the WhatsApp links Estuary can open itself. `null` for anything else, including
- * WhatsApp links it can't open (call links, the website): those open like other web links
+ * WhatsApp links it can't open (the website): those open like other web links
  * ([isWhatsAppHost] tells them apart).
  *
  * - `https://wa.me/<number>[?text=…]`, also `wa.me/send?phone=…`, a business's catalog
@@ -40,6 +43,7 @@ sealed interface WhatsAppLink {
  *   `api.whatsapp.com/message/<code>`;
  * - `https://chat.whatsapp.com/<code>` (and `/invite/<code>`) group invites;
  * - `https://whatsapp.com/channel/<code>` channels;
+ * - `https://call.whatsapp.com/voice/<token>` (or `/video/`, also `web.whatsapp.com/call/…`) calls;
  * - `whatsapp://send?phone=…&text=…`, `whatsapp://chat?code=…`.
  */
 fun parseWhatsAppLink(url: String): WhatsAppLink? {
@@ -73,8 +77,11 @@ fun parseWhatsAppLink(url: String): WhatsAppLink? {
             parts.size == 1 -> numberOf(parts[0])?.let { WhatsAppLink.Person(it, textOf(query)) }
             else -> null
         }
+        "call.whatsapp.com" -> callLinkOf(parts)
         "api.whatsapp.com", "web.whatsapp.com" -> when {
             parts.isEmpty() && host == "web.whatsapp.com" -> null
+            host == "web.whatsapp.com" && parts.size == 3 && parts[0].equals("call", ignoreCase = true) ->
+                callLinkOf(parts.drop(1))
             parts.isEmpty() || (parts.size == 1 && parts[0].equals("send", ignoreCase = true)) -> sendLink(query)
             parts[0].equals("message", ignoreCase = true) || parts[0].equals("qr", ignoreCase = true) ->
                 coded(parts, host)
@@ -93,6 +100,19 @@ fun parseWhatsAppLink(url: String): WhatsAppLink? {
             ?.let { WhatsAppLink.Channel("https://whatsapp.com/channel/$it") }
         else -> null
     }
+}
+
+/** A call link from its path ([parts]: `voice` or `video`, then the token), as WhatsApp writes it. */
+private fun callLinkOf(parts: List<String>): WhatsAppLink? {
+    if (parts.size != 2) return null
+    val video = when (parts[0].lowercase()) {
+        "video" -> true
+        "voice", "audio" -> false
+        else -> return null
+    }
+    val token = parts[1].takeIf { it.isNotEmpty() && it.length <= 128 && it.all { c -> c.isLetterOrDigit() && c.code < 128 || c in "_-" } }
+        ?: return null
+    return WhatsAppLink.CallLink("https://call.whatsapp.com/${if (video) "video" else "voice"}/$token", video)
 }
 
 /** A sticker pack link, if [id] looks like a pack id (plain letters, digits, `_`, `-`, `.`). */

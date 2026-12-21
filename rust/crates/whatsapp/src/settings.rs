@@ -46,6 +46,20 @@ fn failed<E: std::fmt::Display>(action: &'static str) -> impl Fn(E) -> CoreError
 }
 
 impl WhatsAppNetwork {
+    /// Whether the user is an admin of group `chat` (from its details, usually known already).
+    pub(crate) async fn is_group_admin(&self, chat: &str) -> bool {
+        let (Ok(client), Ok(jid)) = (self.client(), chat.parse::<Jid>()) else {
+            return false;
+        };
+        match client.groups().fetch_metadata(&jid).await {
+            Ok(meta) => meta.participants.iter().any(|p| {
+                (self.is_own(&p.jid) || p.phone_number.as_ref().is_some_and(|pn| self.is_own(pn)))
+                    && p.participant_type.is_admin()
+            }),
+            Err(_) => false,
+        }
+    }
+
     pub(crate) fn is_own(&self, jid: &Jid) -> bool {
         let Some(client) = self.client_opt() else {
             return false;
@@ -63,11 +77,9 @@ impl WhatsAppNetwork {
             .borrow()
             .as_ref()
             .and_then(|chats| chats.iter().find(|c| c.chat.id == chat).cloned());
-        let muted = self
-            .store
-            .is_muted(chat, chrono::Utc::now().timestamp_millis())
-            .await
-            .unwrap_or(false);
+        let mute_end = self.store.mute_end(chat).await.unwrap_or(None);
+        let muted =
+            mute_end.is_some_and(|end| end == -1 || end > chrono::Utc::now().timestamp_millis());
         let mut details = ChatDetails {
             chat: ChatRef {
                 account_id: self.handle.id().to_string(),
@@ -112,6 +124,11 @@ impl WhatsAppNetwork {
             only_admins_add: None,
             approval_required: None,
             disappearing_seconds: None,
+            muted_until_ms: mute_end.filter(|end| muted && *end > 0),
+            admin_reports: None,
+            restrict_forwarded: None,
+            history_for_new_members: None,
+            only_admins_share_link: None,
             peer_username: None,
             has_own_avatar: jid.is_group() && summary.as_ref().is_some_and(|s| s.avatar_url.is_some()),
         };
@@ -196,6 +213,13 @@ impl WhatsAppNetwork {
         details.only_admins_edit_info = Some(meta.is_locked);
         details.only_admins_add = Some(!adds_open);
         details.approval_required = Some(meta.membership_approval);
+        details.admin_reports = Some(meta.allow_admin_reports);
+        details.restrict_forwarded = Some(meta.no_frequently_forwarded);
+        details.history_for_new_members = Some(meta.has_group_history);
+        details.only_admins_share_link = Some(!matches!(
+            meta.member_link_mode,
+            Some(whatsapp_rust::wacore::iq::groups::MemberLinkMode::AllMemberLink)
+        ));
         details.disappearing_seconds = Some(
             meta.ephemeral
                 .as_ref()
@@ -366,6 +390,7 @@ impl WhatsAppNetwork {
                     .map(drop)
                     .map_err(failed("cannot remove the picture"))
             }
+            ChatChange::MuteUntil { until_ms } => self.mute_until(chat, until_ms).await,
             ChatChange::Notifications { level } => match level {
                 NotificationLevel::All => {
                     super::Network::set_muted(self.as_ref(), chat, false).await
@@ -418,6 +443,44 @@ impl WhatsAppNetwork {
                     .await
                     .map(drop)
                     .map_err(failed("cannot change approvals"))
+            }
+            ChatChange::AdminReports { on } => {
+                group_only()?;
+                groups
+                    .set_allow_admin_reports(jid.clone(), on)
+                    .await
+                    .map(drop)
+                    .map_err(failed("cannot change admin reports"))
+            }
+            ChatChange::RestrictForwarded { on } => {
+                group_only()?;
+                groups
+                    .set_no_frequently_forwarded(jid.clone(), on)
+                    .await
+                    .map(drop)
+                    .map_err(failed("cannot change forwarding"))
+            }
+            ChatChange::HistoryForNewMembers { on } => {
+                group_only()?;
+                groups
+                    .set_group_history(jid.clone(), on)
+                    .await
+                    .map(drop)
+                    .map_err(failed("cannot change the history for new members"))
+            }
+            ChatChange::OnlyAdminsShareLink { on } => {
+                group_only()?;
+                use whatsapp_rust::wacore::iq::groups::MemberLinkMode;
+                let mode = if on {
+                    MemberLinkMode::AdminLink
+                } else {
+                    MemberLinkMode::AllMemberLink
+                };
+                groups
+                    .set_member_link_mode(&jid, mode)
+                    .await
+                    .map(drop)
+                    .map_err(failed("cannot change who can share the link"))
             }
             ChatChange::Disappearing { seconds } => {
                 if !jid.is_group() {

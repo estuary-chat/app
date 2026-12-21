@@ -138,6 +138,7 @@ object DeepLinks {
             is WhatsAppLink.Invite -> _prompt.value = LinkPrompt.Invite(account, link.link)
             is WhatsAppLink.StickerPack -> _prompt.value = LinkPrompt.StickerPack(account, link.link)
             is WhatsAppLink.Channel -> _prompt.value = LinkPrompt.Channel(account, link.link)
+            is WhatsAppLink.CallLink -> _prompt.value = LinkPrompt.CallLink(account, link.link, raw, link.video)
             is WhatsAppLink.Share -> Unit
         }
     }
@@ -195,4 +196,7 @@ sealed interface LinkPrompt {
 
     /** A WhatsApp channel to look at and follow, from [accountId]. */
     data class Channel(val accountId: String, val link: String) : LinkPrompt
+
+    /** A WhatsApp call to join with [accountId] by its [link] ([raw] as it came). */
+    data class CallLink(val accountId: String, val link: String, val raw: String, val video: Boolean) : LinkPrompt
 }

@@ -455,6 +455,20 @@
     <string name="typing_one">%1$s is typing…</string>
     <string name="typing_two">%1$s and %2$s are typing…</string>
     <string name="typing_many">Several people are typing…</string>
+    <string name="recording_direct">recording audio…</string>
+    <string name="recording_one">%1$s is recording audio…</string>
+    <string name="recording_many">Several people are recording audio…</string>
+    <!-- How long a WhatsApp message stays pinned. -->
+    <string name="pin_for_title">Keep it pinned for</string>
+    <string name="pin_24h">24 hours</string>
+    <string name="pin_7d">7 days</string>
+    <string name="pin_30d">30 days</string>
+    <string name="pin_always">Until unpinned</string>
+    <!-- A direct chat's header: the other person's presence (WhatsApp). -->
+    <string name="presence_online">online</string>
+    <string name="presence_last_seen_today">last seen today at %1$s</string>
+    <string name="presence_last_seen_yesterday">last seen yesterday at %1$s</string>
+    <string name="presence_last_seen">last seen %1$s</string>
     <string name="action_close">Close</string>
     <string name="media_retry">Try again</string>
     <string name="media_play">Play</string>
@@ -549,6 +563,17 @@
     <string name="ci_only_admins_add_hint">Otherwise everyone can add people</string>
     <string name="ci_approval">Approve new members</string>
     <string name="ci_approval_hint">Admins must approve people joining with the link</string>
+    <!-- WhatsApp group settings new in whatsapp-rust 0.9. -->
+    <string name="ci_only_admins_link">Only admins share the link</string>
+    <string name="ci_only_admins_link_hint">Members can't share the group's invite link</string>
+    <string name="ci_history_new">Recent messages for new members</string>
+    <string name="ci_history_new_hint">People added see the group's recent messages</string>
+    <string name="ci_restrict_forwarded">Limit forwarded messages</string>
+    <string name="ci_restrict_forwarded_hint">Messages forwarded many times can't be sent here</string>
+    <string name="ci_admin_reports">Reports to admins</string>
+    <string name="ci_admin_reports_hint">Members can report messages to the admins</string>
+    <string name="message_report_admins">Report to admins</string>
+    <string name="message_reported_admins">Reported to the group's admins</string>
     <string name="ci_disappearing">Disappearing messages</string>
     <string name="ci_admins_only">Only admins can change these.</string>
     <string name="ci_name">Name</string>
@@ -655,6 +680,11 @@
     <string name="state_room_topic_changed">Topic changed to “%1$s”</string>
     <string name="state_room_topic_removed">Topic removed</string>
     <string name="state_room_avatar_changed">Chat picture changed</string>
+    <!-- WhatsApp's chat themes (the chat's shared colours and wallpaper; Estuary keeps its own look). -->
+    <string name="state_theme_changed">%1$s changed the chat theme</string>
+    <string name="state_theme_removed">%1$s removed the chat theme</string>
+    <string name="state_theme_changed_own">You changed the chat theme</string>
+    <string name="state_theme_removed_own">You removed the chat theme</string>
     <string name="state_encryption_enabled">End-to-end encryption enabled</string>
     <string name="state_call">Call</string>
     <string name="state_other">%1$s changed</string>
@@ -685,6 +715,27 @@
     <string name="profile_common_rooms">%1$d rooms in common</string>
     <string name="profile_copy_id">Copy ID</string>
     <string name="profile_copy_number">Copy number</string>
+    <!-- WhatsApp: saving someone in the contacts, and checking the chat's encryption. -->
+    <string name="profile_save_contact">Save contact</string>
+    <string name="profile_rename_contact">Rename contact</string>
+    <string name="profile_contact_name">Name</string>
+    <string name="profile_contact_saved">Saved to your contacts</string>
+    <string name="profile_security_code">Security code</string>
+    <string name="security_code_title">Verify security code</string>
+    <string name="security_code_text">Compare these numbers with the ones %1$s sees for you (in WhatsApp: your contact, then Encryption). If they match, your messages and calls with them are end-to-end encrypted.</string>
+    <string name="profile_business">Business</string>
+    <!-- WhatsApp: asking the phone to send all the history again. -->
+    <string name="settings_full_history">Get history again</string>
+    <string name="full_history_title">Get all history from your phone?</string>
+    <string name="full_history_text">Your phone sends your chats' history again, as it did when you linked Estuary, so what's missing here fills in. Keep your phone online: it can take a while.</string>
+    <string name="full_history_ask">Ask</string>
+    <string name="full_history_asked">Asked your phone. The history arrives over the next minutes.</string>
+    <!-- A WhatsApp group invitation sent as a message. -->
+    <string name="invite_card_title">Group invitation</string>
+    <string name="invite_card_group">WhatsApp group</string>
+    <string name="invite_card_join">Join group</string>
+    <string name="invite_card_expired">This invitation has expired</string>
+    <string name="content_group_invite">Group invitation: %1$s</string>
     <string name="sticker_add">Add</string>
     <string name="sticker_adding">Adding…</string>
     <string name="sticker_add_failed">That picture can't be made a sticker</string>
@@ -858,6 +909,15 @@
     <string name="ci_leave_text">You won't get its messages any more.</string>
     <string name="ci_block_title">Block this person?</string>
     <string name="ci_block_text">You won't see their messages or invitations any more.</string>
+    <string name="ci_clear_chat">Clear chat</string>
+    <string name="ci_clear_title">Clear this chat?</string>
+    <string name="ci_clear_text">Its messages are deleted here and on your phone. Messages you starred stay on your phone and in Starred.</string>
+    <string name="ci_clear">Clear</string>
+    <string name="ci_cleared">Chat cleared</string>
+    <string name="ci_delete_chat">Delete chat</string>
+    <string name="ci_delete_title">Delete this chat?</string>
+    <string name="ci_delete_text">The chat and its messages are deleted here and on your phone. A new message brings it back.</string>
+    <string name="ci_delete">Delete</string>
     <string name="ci_report_title">Report this chat?</string>
     <string name="ci_report_text">Your server's admins will be told about it.</string>
     <string name="ci_reported">Reported</string>
@@ -873,6 +933,11 @@
     <string name="ci_notify_all">All messages</string>
     <string name="ci_notify_mentions">Mentions and keywords only</string>
     <string name="ci_notify_mute">Muted</string>
+    <!-- WhatsApp's mute lengths, and how long a mute lasts. -->
+    <string name="ci_mute_8h">Muted for 8 hours</string>
+    <string name="ci_mute_week">Muted for a week</string>
+    <string name="ci_mute_always">Muted always</string>
+    <string name="ci_muted_until">Muted until %1$s</string>
     <string name="ci_topic">Topic</string>
     <string name="ci_description">Description</string>
     <string name="ci_group_requests">Asking to join</string>

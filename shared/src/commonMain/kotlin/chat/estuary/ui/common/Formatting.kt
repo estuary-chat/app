@@ -12,6 +12,7 @@ import chat.estuary.platform.localShortDateText
 import chat.estuary.platform.localTimeText
 import chat.estuary.platform.localWeekdayText
 import chat.estuary.resources.*
+import chat.estuary.platform.localWeekdayDateTimeText
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.toLocalDateTime
@@ -90,6 +91,12 @@ fun messageBodyUiText(body: MessageBody): UiText = when (body) {
         ?: Res.string.content_location.with()
     is MessageBody.Contact -> Res.string.content_contact.with(body.contacts.joinToString(", ") { it.name })
     is MessageBody.StickerPack -> Res.string.content_sticker_pack.with(body.name)
+    is MessageBody.GroupInvite -> Res.string.content_group_invite.with(body.name)
+    is MessageBody.Scheduled -> if (body.atMs > 0) {
+        Res.string.content_scheduled.with(localWeekdayDateTimeText(body.atMs))
+    } else {
+        Res.string.content_scheduled_later.with()
+    }
     is MessageBody.Redacted -> Res.string.content_redacted.with()
     is MessageBody.UnableToDecrypt -> Res.string.content_unable_to_decrypt.with()
     is MessageBody.Unsupported -> whatsAppPlaceholder(body.eventType) ?: Res.string.content_unsupported.with()
@@ -139,6 +146,11 @@ fun stateChangeUiText(change: StateChange, isOwn: Boolean = false): UiText = whe
         ?.let { Res.string.state_room_topic_changed.with(it) }
         ?: Res.string.state_room_topic_removed.with()
     is StateChange.RoomAvatarChanged -> Res.string.state_room_avatar_changed.with()
+    is StateChange.ChatThemeChanged -> when {
+        isOwn -> (if (change.cleared) Res.string.state_theme_removed_own else Res.string.state_theme_changed_own).with()
+        change.cleared -> Res.string.state_theme_removed.with(change.user)
+        else -> Res.string.state_theme_changed.with(change.user)
+    }
     is StateChange.EncryptionEnabled -> Res.string.state_encryption_enabled.with()
     is StateChange.Call -> Res.string.state_call.with()
     is StateChange.CallLog -> callText(change, isOwn)

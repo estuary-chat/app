@@ -6,7 +6,8 @@ use super::{
     TaskHandle,
     types::{
         CuteEvent, EditVersion, FormattedText, MediaUpload, Member, Mention, PinnedListener,
-        PinnedMessage, TimelineListener, TypingListener,
+        PinnedMessage, PresenceListener, TimelineListener, TypingActivityListener,
+        TypingListener,
     },
 };
 use crate::{error::CoreError, networks::NetworkTimeline, runtime};
@@ -145,6 +146,13 @@ impl ChatTimeline {
     }
 
     /// Pins or unpins a message for everyone in the chat.
+    /// Pins a message for `seconds` (WhatsApp: 86400, 604800 or 2592000), or (`None`) until
+    /// unpinned. Other networks pin until unpinned.
+    pub async fn pin_for(&self, event_id: String, seconds: Option<u64>) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.pin_for(&event_id, seconds).await }).await
+    }
+
     pub async fn pin(&self, event_id: String, pinned: bool) -> Result<(), CoreError> {
         let inner = self.inner.clone();
         runtime::run(async move { inner.pin(&event_id, pinned).await }).await
@@ -419,6 +427,40 @@ impl ChatTimeline {
             let mut typing = inner.typing();
             while let Some(names) = typing.next().await {
                 listener.on_typing(names);
+            }
+        }))
+    }
+
+    /// Tells the others whether the user is recording a voice message (WhatsApp; elsewhere
+    /// nothing). Call with `false` when the recording ends.
+    pub async fn set_recording(&self, recording: bool) -> Result<(), CoreError> {
+        let inner = self.inner.clone();
+        runtime::run(async move { inner.set_recording(recording).await }).await
+    }
+
+    /// Like [`Self::subscribe_typing`], telling typing from recording a voice message. Use one
+    /// of the two.
+    pub fn subscribe_typing_activity(
+        &self,
+        listener: Arc<dyn TypingActivityListener>,
+    ) -> Arc<TaskHandle> {
+        let inner = self.inner.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut activity = inner.typing_activity();
+            while let Some(activity) = activity.next().await {
+                listener.on_typing_activity(activity);
+            }
+        }))
+    }
+
+    /// Direct chats: whether the other person is online or when they last were, on every
+    /// change. Networks without presence never call `listener`.
+    pub fn subscribe_presence(&self, listener: Arc<dyn PresenceListener>) -> Arc<TaskHandle> {
+        let inner = self.inner.clone();
+        TaskHandle::new(runtime::handle().spawn(async move {
+            let mut presence = inner.presence();
+            while let Some(presence) = presence.next().await {
+                listener.on_presence(presence);
             }
         }))
     }

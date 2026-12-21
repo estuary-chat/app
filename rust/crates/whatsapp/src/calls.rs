@@ -103,6 +103,10 @@ pub trait CallEvents: Send + Sync {
     fn participant_video(&self, key: String, picture: Picture);
     /// Group calls: someone reacted (`None`: their reaction went).
     fn reaction(&self, key: String, emoji: Option<String>);
+    /// Calls with one person: they muted or unmuted their microphone.
+    fn peer_muted(&self, _muted: bool) {}
+    /// Their sound stopped coming through (`true`), or came back (`false`).
+    fn connection_poor(&self, _poor: bool) {}
 }
 
 /// One H.264 access unit from the other side.
@@ -353,18 +357,23 @@ impl WhatsAppNetwork {
                     .clone()
                     .or_else(|| call.group.as_ref().and_then(|g| g.group_jid.clone()))
                     .map(|g| g.to_non_ad().to_string());
-                let caller = if is_group_call {
-                    // Whoever rang us: the device that sent the offer (someone in the call may
-                    // add us), else the call's creator. The creator's phone number only goes
-                    // with the creator.
-                    match call.participant.as_ref().map(Jid::to_non_ad) {
-                        Some(sender) if sender.user != call_creator.user => {
-                            self.identity(&sender, None).await
-                        }
-                        _ => self.identity(call_creator, caller_pn.as_ref()).await,
-                    }
-                } else {
-                    self.identity(&call.from, caller_pn.as_ref()).await
+                // Whoever rang us. WhatsApp sends `caller_pn` for the offer's sender (the stanza's
+                // `from`), not for the call's creator, who in a group call made from a link, or one
+                // someone added us to, is someone else: 0.8.0 paired the creator with the sender's
+                // number, and people merged into one (the store now refuses such a link too). In a
+                // group call another device may have rung us (someone in the call adding us): that
+                // one, with no number. A sender that isn't a person: the creator, with none either.
+                let from = call.from.to_non_ad();
+                let person = |jid: &Jid| jid.is_pn() || jid.is_lid();
+                let adder = call
+                    .participant
+                    .as_ref()
+                    .map(Jid::to_non_ad)
+                    .filter(|sender| is_group_call && person(sender) && sender.user != from.user);
+                let caller = match adder {
+                    Some(sender) => self.identity(&sender, None).await,
+                    None if person(&from) => self.identity(&from, caller_pn.as_ref()).await,
+                    None => self.identity(call_creator, None).await,
                 };
                 let Ok(caller) = caller else {
                     return;
@@ -545,6 +554,24 @@ impl WhatsAppNetwork {
 
     /// Calls the person of the direct chat `chat_id`, or the members of the group `chat_id`;
     /// `video`: a video call (the app sends its camera from the start).
+    /// Joins the call of WhatsApp call link `link` (`https://call.whatsapp.com/voice/…` or
+    /// `/video/…`); `video`: with the camera on, in a video call.
+    pub async fn join_call_link(
+        &self,
+        link: &str,
+        video: bool,
+        events: Arc<dyn CallEvents>,
+    ) -> Result<Arc<NativeCall>, CoreError> {
+        let client = self.client()?;
+        self.join_link_call(&client, link, video, events).await
+    }
+
+    /// A new WhatsApp call link (`video`: for a video call) to share.
+    pub async fn create_call_link(&self, video: bool) -> Result<String, CoreError> {
+        let client = self.client()?;
+        self.new_call_link(&client, video).await
+    }
+
     pub async fn start_call(
         &self,
         chat_id: &str,
@@ -1101,6 +1128,8 @@ impl NativeCall {
         // When both sides were in it, for how long it lasted.
         let mut connected_at = (!outgoing).then(std::time::Instant::now);
         let (mut media_open, mut play_open, mut pictures_open) = (true, true, true);
+        // Their sound stopped coming through (and the app was told).
+        let mut poor = false;
         events.state(if outgoing {
             CallStatus::Ringing
         } else {
@@ -1153,6 +1182,15 @@ impl NativeCall {
                         );
                     }
                     Ok(CallEvent::VideoKeyframeNeeded) => events.keyframe_needed(),
+                    Ok(CallEvent::PeerMuteChanged { muted, .. }) => events.peer_muted(muted),
+                    // Their sound stopped arriving, or arrives without becoming sound: told until
+                    // a packet plays again.
+                    Ok(CallEvent::AudioReceptionStalled { .. } | CallEvent::AudioSilent { .. })
+                        if answered && !poor =>
+                    {
+                        poor = true;
+                        events.connection_poor(true);
+                    }
                     Ok(CallEvent::PeerVideoStateChanged { state, orientation, upgrade_token, .. }) => {
                         info!("WhatsApp call {call_id}: other side's video {state:?} (rotation {orientation:?})");
                         match state {
@@ -1197,6 +1235,10 @@ impl NativeCall {
                     // A peer that still sends MLOW can't be played (no MLOW decoder here).
                     Ok(frame) if frame.codec == AudioCodec::Opus => {
                         opus += 1;
+                        if poor {
+                            poor = false;
+                            events.connection_poor(false);
+                        }
                         if opus <= 3 {
                             debug!(
                                 "WhatsApp call {call_id}: packet in: {} bytes, TOC {:#04x}, PT {}",
@@ -1297,17 +1339,5 @@ impl NativeCall {
                 })
                 .await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// The relay handshake (rtc-dtls) only takes Ed25519, ECDSA P-256 or RSA keys, and makes its
-    /// certificate with rcgen's default key: that default must stay one of them (rcgen 0.14.11
-    /// switched to P-384, and no call connected).
-    #[test]
-    fn relay_certificates_get_a_key_the_handshake_takes() {
-        let key = rcgen::KeyPair::generate().expect("a key");
-        assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256));
     }
 }

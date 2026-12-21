@@ -39,6 +39,11 @@ import chat.estuary.core.WhatsAppInvite
 import chat.estuary.core.userMessage
 import chat.estuary.links.DeepLinks
 import chat.estuary.links.LinkPrompt
+import chat.estuary.prefs.WhatsAppCallOption
+import chat.estuary.prefs.whatsAppCallsInEstuary
+import chat.estuary.ui.common.SheetDialog
+import androidx.compose.material3.Icon
+import org.jetbrains.compose.resources.painterResource
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.common.AccountAvatar
 import chat.estuary.ui.common.InitialsAvatar
@@ -68,8 +73,51 @@ fun LinkPrompts() {
                 onOpenChat = { chat, name -> app.requestOpenChat(ChatTarget(chat, name, isDirect = false)) },
             )
         }
+        is LinkPrompt.CallLink -> CallLinkSheet(current)
         null -> Unit
     }
+}
+
+/**
+ * A WhatsApp call link: joined in Estuary when WhatsApp calls are made here, else opened in
+ * WhatsApp.
+ */
+@Composable
+private fun CallLinkSheet(prompt: LinkPrompt.CallLink) {
+    val app = LocalApp.current
+    val prefs by app.prefs.prefs.collectAsStateWithLifecycle()
+    val here = prefs.whatsAppCallsInEstuary &&
+        app.calls.whatsAppOptions.any { it == WhatsAppCallOption.Voice || it == WhatsAppCallOption.Video }
+    val name = stringResource(Res.string.call_link_name)
+    SheetDialog(
+        onDismissRequest = { DeepLinks.dismissPrompt(prompt) },
+        icon = { Icon(painterResource(if (prompt.video) Res.drawable.ic_videocam else Res.drawable.ic_call), null) },
+        title = { Text(stringResource(Res.string.call_link_join_title)) },
+        text = {
+            Text(
+                stringResource(
+                    when {
+                        !here -> Res.string.call_link_calls_off
+                        prompt.video -> Res.string.call_link_join_video
+                        else -> Res.string.call_link_join_voice
+                    },
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                DeepLinks.dismissPrompt(prompt)
+                if (here) {
+                    app.calls.joinWhatsAppLink(prompt.accountId, prompt.link, name, video = false)
+                } else {
+                    app.platform.openInBrowser(prompt.raw)
+                }
+            }) { Text(stringResource(if (here) Res.string.call_join else Res.string.call_link_open)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { DeepLinks.dismissPrompt(prompt) }) { Text(stringResource(Res.string.action_cancel)) }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

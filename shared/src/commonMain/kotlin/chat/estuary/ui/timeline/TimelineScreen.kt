@@ -1,5 +1,6 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.ui.chatinfo.ChoiceDialog
 import chat.estuary.ui.common.onSecondaryClick
 import chat.estuary.ui.channels.ChannelBar
 import chat.estuary.ui.channels.compactCount
@@ -175,6 +176,7 @@ import chat.estuary.scheduled.ScheduledMessage
 import chat.estuary.core.MessageBody
 import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
+import chat.estuary.core.TypingActivity
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.LocalAccountLooks
@@ -190,6 +192,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import chat.estuary.core.CoreException
+import chat.estuary.core.userMessage
 import androidx.compose.foundation.gestures.animateScrollBy
 import chat.estuary.ui.common.focusRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -298,10 +304,15 @@ private fun TimelineContent(
     var forwarding by remember { mutableStateOf<List<TimelineEvent>?>(null) }
     var showPins by remember { mutableStateOf(false) }
     var showScheduled by remember { mutableStateOf(false) }
-    if (showScheduled) ScheduledSheet(chat) { showScheduled = false }
+    val held by viewModel.held.collectAsStateWithLifecycle()
+    if (showScheduled) {
+        ScheduledSheet(chat, held = held, onUnschedule = viewModel::unschedule) { showScheduled = false }
+    }
 
     // Attachments: pick, preview (captions, editing, HD), then send in the background.
     var attaching by remember { mutableStateOf(false) }
+    // WhatsApp: a new call link, voice or video, into the message box.
+    var makingCallLink by remember { mutableStateOf(false) }
     var creatingPoll by remember { mutableStateOf(false) }
     var creatingEvent by remember { mutableStateOf(false) }
     if (creatingEvent) {
@@ -420,7 +431,26 @@ private fun TimelineContent(
             formattingShown = formatting,
             onFormatting = { formatting = !formatting },
             onContact = pickContact,
+            onCallLink = if (chat.network == NetworkKind.WHATS_APP && threadRoot == null) ({ makingCallLink = true }) else null,
         )
+    }
+    if (makingCallLink) {
+        ChoiceDialog(
+            title = stringResource(Res.string.call_link_new_title),
+            options = listOf(stringResource(Res.string.call_voice), stringResource(Res.string.call_video)),
+            selected = -1,
+            onDismiss = { makingCallLink = false },
+        ) { i ->
+            makingCallLink = false
+            app.appScope.launch {
+                try {
+                    val link = app.core.get().whatsappCreateCallLink(chat.accountId, video = i == 1)
+                    withContext(Dispatchers.Main) { sharedText = link }
+                } catch (e: CoreException) {
+                    platform.toast(e.userMessage(), long = true)
+                }
+            }
+        }
     }
     picked?.let { uris ->
         SendMediaDialog(
@@ -571,14 +601,19 @@ private fun TimelineContent(
                         } else {
                             // With two accounts on the network: which one this chat is on.
                             val accountLook = LocalAccountLooks.current.shown(chat.accountId)
+                            // Direct WhatsApp chats: online, or when last seen.
+                            val presence by viewModel.presence.collectAsStateWithLifecycle()
+                            val seen = presenceText(presence)
                             Column {
                                 Text(name, style = chatTitleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (accountLook != null) {
+                                if (accountLook != null || seen != null) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(Modifier.size(8.dp).background(accountLook.color, CircleShape))
-                                        Spacer(Modifier.width(5.dp))
+                                        if (accountLook != null) {
+                                            Box(Modifier.size(8.dp).background(accountLook.color, CircleShape))
+                                            Spacer(Modifier.width(5.dp))
+                                        }
                                         Text(
-                                            accountLook.label,
+                                            listOfNotNull(accountLook?.label, seen).joinToString(" · "),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -630,6 +665,7 @@ private fun TimelineContent(
             if (threadRoot == null) {
                 ScheduledBar(
                     chat,
+                    held = held,
                     onOpen = { showScheduled = true },
                     modifier = Modifier.background(MaterialTheme.colorScheme.background),
                 )
@@ -651,6 +687,11 @@ private fun TimelineContent(
                         viewModel.cancelReply()
                         platform.toast(Res.string.scheduled_for, scheduledTime(at))
                     }
+                } else {
+                    null
+                },
+                onScheduleWhatsApp = if (threadRoot == null && chat.network == NetworkKind.WHATS_APP) {
+                    { message, at -> viewModel.scheduleOnWhatsApp(message, at) }
                 } else {
                     null
                 },
@@ -705,6 +746,7 @@ private fun TimelineContent(
                 },
                 onTextChange = viewModel::onComposerChanged,
                 typing = typing,
+                onRecording = viewModel::onRecording,
                 isDirect = isDirect,
                 incoming = sharedText,
                 onIncomingUsed = { sharedText = null },
@@ -902,7 +944,7 @@ private fun TimelineList(
             }
         }
         listRequests.menus.collect {
-            viewModel.targetEvent()?.let { event ->
+            viewModel.targetEvent()?.takeUnless { it.isWaitingScheduled() }?.let { event ->
                 actionsFromKeys = true
                 actionsFor = event
             }
@@ -950,17 +992,41 @@ private fun TimelineList(
     val sheetApp = LocalApp.current
     var deleting by remember { mutableStateOf<TimelineEvent?>(null) }
     var reactingTo by remember { mutableStateOf<TimelineEvent?>(null) }
+    // WhatsApp: how long a message being pinned stays pinned.
+    var pinningFor by remember { mutableStateOf<TimelineEvent?>(null) }
+    pinningFor?.let { event ->
+        val day = 86_400uL
+        val lengths = listOf(day, 7uL * day, 30uL * day, null)
+        ChoiceDialog(
+            title = stringResource(Res.string.pin_for_title),
+            options = listOf(
+                stringResource(Res.string.pin_24h),
+                stringResource(Res.string.pin_7d),
+                stringResource(Res.string.pin_30d),
+                stringResource(Res.string.pin_always),
+            ),
+            selected = 1,
+            onDismiss = { pinningFor = null },
+        ) { i ->
+            pinningFor = null
+            viewModel.pinFor(event, lengths[i])
+        }
+    }
     val imagePacks: (suspend () -> List<ImagePack>)? = if (chat.network == NetworkKind.MATRIX) {
         { viewModel.imagePacks() }
     } else {
         null
     }
 
+    val adminReports by viewModel.adminReports.collectAsStateWithLifecycle()
+    val reportedText = stringResource(Res.string.message_reported_admins)
+
     /** What can be done with [event]: its menu's rows, which the message commands run too. */
     @Composable
     fun actionsOf(event: TimelineEvent): List<MessageAction> = messageActions(
         event = event,
         accountId = chat.accountId,
+        onReport = if (adminReports) { { viewModel.reportToAdmins(event, reportedText) } } else null,
         onReply = { viewModel.startReply(event) },
         onEdit = { viewModel.startEdit(event) },
         onAskDelete = { deleting = event },
@@ -972,7 +1038,10 @@ private fun TimelineList(
         onForward = { onForward(listOf(event)) },
         onSelect = { viewModel.toggleSelected(event) },
         isPinned = state.pinned.any { it.eventId == event.eventId },
-        onPin = { viewModel.pin(event, state.pinned.none { it.eventId == event.eventId }) },
+        onPin = {
+            val pinning = state.pinned.none { it.eventId == event.eventId }
+            if (pinning && chat.network == NetworkKind.WHATS_APP) pinningFor = event else viewModel.pin(event, pinning)
+        },
         onHistory = { listScope.launch { history = viewModel.editHistory(event).takeIf { it.isNotEmpty() } } },
         onSource = if (chat.network == NetworkKind.MATRIX) {
             { listScope.launch { source = viewModel.eventSource(event) } }
@@ -1280,7 +1349,8 @@ private fun TimelineList(
                                 revealWidth = revealWidth,
                                 onReply = viewModel::startReply,
                                 onQuoteClick = { reply -> openQuote(reply, row.event.eventId) },
-                                onLongPress = { actionsFor = it },
+                                // A scheduled message's placeholder: nothing to do with it yet.
+                                onLongPress = { if (!it.isWaitingScheduled()) actionsFor = it },
                                 onToggleReaction = viewModel::toggleReaction,
                                 accountId = chat.accountId,
                                 onOpenMedia = {
@@ -1612,7 +1682,7 @@ private fun MessageBubble(
             BubbleWithHoverBar(
                 own = own,
                 gutter = BUBBLE_GUTTER,
-                bar = if (hoverable && (hovered || (focused && keyboard)) && !used && !selecting) {
+                bar = if (hoverable && (hovered || (focused && keyboard)) && !used && !selecting && !event.isWaitingScheduled()) {
                     {
                         MessageHoverBar(
                             event,
@@ -1690,6 +1760,7 @@ private fun MessageBubble(
                                     onRespondToEvent = { onRespondToEvent(event, it) },
                                     received = !event.isOwn,
                                     onOpenLocation = LocalOpenLocation.current?.let { open -> { open(event) } },
+                                    eventId = event.eventId,
                                 )
                             }
                             val bubbleExtras = LocalBubbleExtras.current
@@ -1855,6 +1926,8 @@ private fun BubbleBody(
     received: Boolean = false,
     /** A place or live location: opens it on the chat's map. */
     onOpenLocation: (() -> Unit)? = null,
+    /** The message's id, for what acts on it (joining a group it invites to). */
+    eventId: String? = null,
 ) {
     val body = (content as? EventContent.Message)?.body ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1900,6 +1973,8 @@ private fun BubbleBody(
         is MessageBody.StickerPack -> StickerPackContent(body, accountId)
         is MessageBody.Poll -> PollContent(body, onVote, onEndPoll, onAddPollAnswer)
         is MessageBody.Event -> EventCard(body.event, accountId, onRespondToEvent)
+        is MessageBody.GroupInvite -> GroupInviteCard(body, LocalBubbleExtras.current?.chat, eventId, canJoin = received)
+        is MessageBody.Scheduled -> WaitingScheduled(body.atMs)
     }
 }
 
@@ -2092,7 +2167,9 @@ private fun Composer(
     editing: TimelineEvent?,
     onCancelEdit: () -> Unit,
     onTextChange: (String) -> Unit,
-    typing: List<String>,
+    typing: TypingActivity,
+    /** A voice message started or stopped being recorded (others are told, where the network does). */
+    onRecording: (Boolean) -> Unit = {},
     isDirect: Boolean,
     onAttach: () -> Unit,
     onVoice: (Recording) -> Unit,
@@ -2136,6 +2213,11 @@ private fun Composer(
     outsiders: OutsiderMentions? = null,
     /** Holding Send schedules the message for a time (Unix ms); `null`: it can't be. */
     onSchedule: ((ComposedMessage, Long) -> Unit)? = null,
+    /**
+     * WhatsApp: has WhatsApp keep the message and send it then instead (`true` once it does: the
+     * text stays should it fail). Offered beside Estuary's own [onSchedule].
+     */
+    onScheduleWhatsApp: (suspend (ComposedMessage, Long) -> Boolean)? = null,
     /** WhatsApp: makes a sticker of a photo and sends it. */
     makeSticker: ((String) -> Unit)? = null,
     sendPackSticker: ((String) -> Unit)? = null,
@@ -2309,13 +2391,24 @@ private fun Composer(
         recording = false
     }
     AppBackHandler(enabled = desktopRecording && recording, onBack = cancelRecording)
+    // What the others were last told: "recording audio…" or not.
+    var toldRecording by remember { mutableStateOf(false) }
     LaunchedEffect(recording) {
+        if (recording != toldRecording) {
+            toldRecording = recording
+            onRecording(recording)
+        }
         while (recording) {
             elapsed = recorder.elapsedMs
             kotlinx.coroutines.delay(200)
         }
     }
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { recorder.cancel() } }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            recorder.cancel()
+            if (toldRecording) onRecording(false)
+        }
+    }
     // Editing starts with the message's text and formatting; afterwards the draft comes back.
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(editing?.eventId) {
@@ -2446,7 +2539,7 @@ private fun Composer(
     }
     // "Send later" (hold Send): the message as it would be sent, at the time picked.
     var scheduling by remember { mutableStateOf(false) }
-    val schedule: (Long) -> Unit = schedule@{ at ->
+    val scheduleWith: (Long, (ComposedMessage) -> Unit) -> Unit = schedule@{ at, deliver ->
         if (text.isBlank() || onSchedule == null) return@schedule
         if (onlyAdmins) {
             onNotice(Res.string.composer_only_admins.with())
@@ -2458,13 +2551,9 @@ private fun Composer(
                 slash.prefix?.let { prefix ->
                     load { addTextAtIndex(0, if (toText().isBlank()) prefix else "$prefix ") }
                 }
-                onSchedule(composeMessage(editor, whatsApp, mentions, slash.spec), at)
-                clear()
+                deliver(composeMessage(editor, whatsApp, mentions, slash.spec))
             }
-            Slash.None -> {
-                onSchedule(composeMessage(editor, whatsApp, mentions, null), at)
-                clear()
-            }
+            Slash.None -> deliver(composeMessage(editor, whatsApp, mentions, null))
             else -> onNotice(Res.string.schedule_command.with())
         }
     }
@@ -2472,9 +2561,20 @@ private fun Composer(
         ScheduleSendDialog(
             onPick = { at ->
                 scheduling = false
-                schedule(at)
+                scheduleWith(at) { message ->
+                    onSchedule?.invoke(message, at)
+                    clear()
+                }
             },
             onDismiss = { scheduling = false },
+            onPickWhatsApp = onScheduleWhatsApp?.let { send ->
+                { at ->
+                    scheduling = false
+                    scheduleWith(at) { message -> commandScope.launch { if (send(message, at)) clear() } }
+                }
+            },
+            // WhatsApp's scheduled messages can't answer one.
+            whatsAppUnavailable = replyTo != null,
         )
     }
     Column(
@@ -2487,7 +2587,7 @@ private fun Composer(
             .windowInsetsPadding(insets)
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
-        AnimatedVisibility(visible = typing.isNotEmpty()) {
+        AnimatedVisibility(visible = typing.isActive) {
             Text(
                 typingText(typing, isDirect),
                 style = MaterialTheme.typography.labelMedium,
@@ -2833,6 +2933,8 @@ private fun AttachSheet(
     onFormatting: () -> Unit,
     /** Sets up an event (WhatsApp); `null`: the chat can't have them. */
     onEvent: (() -> Unit)? = null,
+    /** Makes a WhatsApp call link to send; `null`: not here. */
+    onCallLink: (() -> Unit)? = null,
 ) {
     AppPopup(onDismissRequest = onDismiss, scrollable = true) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -2845,6 +2947,7 @@ private fun AttachSheet(
                 onEvent?.let { Triple(Res.drawable.ic_schedule, Res.string.attach_event, it) },
                 Triple(Res.drawable.ic_location, Res.string.attach_location, onLocation),
                 onContact?.let { Triple(Res.drawable.ic_contact, Res.string.attach_contact, it) },
+                onCallLink?.let { Triple(Res.drawable.ic_call, Res.string.attach_call_link, it) },
                 Triple(
                     Res.drawable.ic_text_format,
                     if (formattingShown) Res.string.attach_formatting_hide else Res.string.attach_formatting_show,

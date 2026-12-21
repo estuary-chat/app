@@ -71,6 +71,9 @@ fun UserProfileSheet(
     var info by remember { mutableStateOf<UserInfo?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var confirmBlock by remember { mutableStateOf(false) }
+    // WhatsApp: naming them in the contacts, and the chat's security code.
+    var savingContact by remember { mutableStateOf(false) }
+    var securityCode by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(userId, reload) {
         info = try {
             app.core.get().userInfo(chat, userId)
@@ -133,6 +136,25 @@ fun UserProfileSheet(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+            // A WhatsApp business: what its profile says.
+            info?.business?.let { business ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            business.category ?: stringResource(Res.string.profile_business),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        listOfNotNull(business.description, business.address, business.website, business.email).forEach {
+                            Text(it, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 12.dp),
@@ -167,6 +189,12 @@ fun UserProfileSheet(
                     platform.copyText(id, "id")
                     platform.toast(Res.string.profile_copied)
                 }) { Text(stringResource(if (whatsApp) Res.string.profile_copy_number else Res.string.profile_copy_id)) }
+                // Not for the user's own profile, and (saving) only with their number known.
+                if (whatsApp && info != null && info?.phone != null && trust != UserTrust.YOURSELF) {
+                    TextButton(onClick = { savingContact = true }) {
+                        Text(stringResource(if (info?.isContact == true) Res.string.profile_rename_contact else Res.string.profile_save_contact))
+                    }
+                }
                 val blocked = info?.isBlocked == true
                 TextButton(onClick = {
                     if (blocked) {
@@ -183,6 +211,17 @@ fun UserProfileSheet(
                         color = if (blocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     )
                 }
+            }
+            if (whatsApp && info != null) {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            securityCode = app.core.get().whatsappSecurityCode(chat.accountId, userId)
+                        } catch (e: CoreException) {
+                            toast(e.userMessage())
+                        }
+                    }
+                }) { Text(stringResource(Res.string.profile_security_code)) }
             }
             if (common.isNotEmpty()) {
                 Text(
@@ -219,6 +258,57 @@ fun UserProfileSheet(
                 }
             }
         }
+    }
+    if (savingContact) {
+        var contactName by remember { mutableStateOf(info?.name ?: name.orEmpty()) }
+        SheetDialog(
+            onDismissRequest = { savingContact = false },
+            title = { Text(stringResource(if (info?.isContact == true) Res.string.profile_rename_contact else Res.string.profile_save_contact)) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = contactName,
+                    onValueChange = { contactName = it },
+                    label = { Text(stringResource(Res.string.profile_contact_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = contactName.isNotBlank(), onClick = {
+                    savingContact = false
+                    scope.launch {
+                        try {
+                            app.core.get().whatsappSaveContact(chat.accountId, userId, contactName.trim())
+                            platform.toast(Res.string.profile_contact_saved)
+                            reload++
+                        } catch (e: CoreException) {
+                            toast(e.userMessage())
+                        }
+                    }
+                }) { Text(stringResource(Res.string.action_save)) }
+            },
+            dismissButton = { TextButton(onClick = { savingContact = false }) { Text(stringResource(Res.string.action_cancel)) } },
+        )
+    }
+    securityCode?.let { code ->
+        SheetDialog(
+            onDismissRequest = { securityCode = null },
+            title = { Text(stringResource(Res.string.security_code_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Twelve groups of five, four to a line, as WhatsApp shows them.
+                    Text(
+                        code.split(' ').chunked(4).joinToString("\n") { it.joinToString("   ") },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(stringResource(Res.string.security_code_text, shownName), style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = { TextButton(onClick = { securityCode = null }) { Text(stringResource(Res.string.action_done)) } },
+        )
     }
     if (confirmBlock) {
         SheetDialog(

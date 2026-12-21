@@ -80,6 +80,10 @@ data class CallState(
     val participants: List<WhatsAppCallParticipant> = emptyList(),
     /** WhatsApp group calls: the user's hand is raised. */
     val handRaised: Boolean = false,
+    /** WhatsApp calls with one person: they muted their microphone. */
+    val peerMuted: Boolean = false,
+    /** WhatsApp calls: the others' sound stopped coming through. */
+    val poorConnection: Boolean = false,
 ) {
     /** Video from any side (a camera or a shared screen): leaving the screen shows it small. */
     val hasVideo: Boolean get() = cameraOn || sharingScreen || tiles.any { it.video != null }

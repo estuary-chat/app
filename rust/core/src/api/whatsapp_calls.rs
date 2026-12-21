@@ -97,6 +97,9 @@ pub struct WhatsAppCallParticipant {
     /// What they send is their shared screen.
     pub screen_sharing: bool,
     pub hand_raised: bool,
+    /// Their microphone is muted, as they last said.
+    #[uniffi(default = false)]
+    pub muted: bool,
 }
 
 /// Hears a WhatsApp call's state, audio and video (on core threads: return quickly).
@@ -131,6 +134,11 @@ pub trait WhatsAppCallListener: Send + Sync {
     fn on_participant_video(&self, participant: String, data: Vec<u8>, keyframe: bool, rotation: u32);
     /// Group calls: `participant` reacted with `emoji` (`None`: their reaction went).
     fn on_reaction(&self, participant: String, emoji: Option<String>);
+    /// Calls with one person: the other side muted (or unmuted) their microphone.
+    fn on_peer_muted(&self, muted: bool);
+    /// The others' sound stopped coming through (`true`: a "poor connection" hint), or came
+    /// back (`false`).
+    fn on_connection_poor(&self, poor: bool);
 }
 
 /// Told how a ringing WhatsApp call stopped ringing.
@@ -224,6 +232,7 @@ impl CallEvents for Events {
                 video: p.video,
                 screen_sharing: p.screen,
                 hand_raised: p.hand_raised,
+                muted: p.muted,
             })
             .collect();
         self.listener
@@ -244,6 +253,14 @@ impl CallEvents for Events {
 
     fn reaction(&self, key: String, emoji: Option<String>) {
         self.listener.on_reaction(key, emoji);
+    }
+
+    fn peer_muted(&self, muted: bool) {
+        self.listener.on_peer_muted(muted);
+    }
+
+    fn connection_poor(&self, poor: bool) {
+        self.listener.on_connection_poor(poor);
     }
 }
 
@@ -313,9 +330,9 @@ impl WhatsAppCall {
         self.call.is_group()
     }
 
-    /// Group calls: tells the others whether the microphone is muted (keep sending silence
-    /// either way). With the core's own sound ([`Self::start_device_audio`]) it also sends
-    /// silence instead of the microphone, with one person too.
+    /// Tells the others whether the microphone is muted (keep sending silence either way). With
+    /// the core's own sound ([`Self::start_device_audio`]) it also sends silence instead of the
+    /// microphone.
     pub fn set_muted(&self, muted: bool) {
         self.call.set_muted(muted);
         self.sound.set_muted(muted);
@@ -474,6 +491,55 @@ impl EstuaryCore {
                 sound,
                 video: pictures,
             }))
+        })
+        .await
+    }
+
+    /// Joins the call of WhatsApp call link `link` with account `account_id` (as `chat` would be
+    /// called); `video`: with the camera on, in a video call. Its maker may have people wait to
+    /// be let in.
+    pub async fn whatsapp_join_call_link(
+        &self,
+        account_id: String,
+        link: String,
+        video: bool,
+        listener: Arc<dyn WhatsAppCallListener>,
+    ) -> Result<Arc<WhatsAppCall>, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let sound = Sound::default();
+            let pictures = Video::default();
+            let network = shared.accounts.get(&account_id)?;
+            let call = whatsapp(&network)?
+                .join_call_link(
+                    &link,
+                    video,
+                    Arc::new(Events {
+                        listener,
+                        sound: sound.clone(),
+                        video: pictures.clone(),
+                    }),
+                )
+                .await?;
+            Ok(Arc::new(WhatsAppCall {
+                call,
+                sound,
+                video: pictures,
+            }))
+        })
+        .await
+    }
+
+    /// A new WhatsApp call link of account `account_id` (`video`: for a video call), to share.
+    pub async fn whatsapp_create_call_link(
+        &self,
+        account_id: String,
+        video: bool,
+    ) -> Result<String, CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            let network = shared.accounts.get(&account_id)?;
+            whatsapp(&network)?.create_call_link(video).await
         })
         .await
     }

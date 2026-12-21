@@ -7,8 +7,9 @@
 use tracing::warn;
 use whatsapp_rust::{
     Jid,
-    types::events::GroupUpdate,
+    types::events::{ChatThemeUpdate, GroupUpdate},
     wacore::stanza::groups::{GroupNotificationAction, GroupParticipantInfo},
+    wacore_binary::JidExt as _,
 };
 
 use super::{
@@ -128,6 +129,10 @@ pub(crate) fn state_change(event: &StoredGroupEvent, name: impl Fn(&str) -> Stri
             topic: description.clone(),
         },
         StoredGroupEvent::Created => StateChange::RoomCreated,
+        StoredGroupEvent::ThemeChanged { by, cleared } => StateChange::ChatThemeChanged {
+            user: name(by),
+            cleared: *cleared,
+        },
     }
 }
 
@@ -187,11 +192,70 @@ impl WhatsAppNetwork {
             warn!("cannot keep a WhatsApp group event: {e}");
         }
     }
+
+    /// Someone set or removed the chat's shared theme: a line in the chat, as WhatsApp shows.
+    /// The theme itself (WhatsApp's own colour schemes and wallpapers) isn't applied.
+    pub(super) async fn record_theme_change(&self, update: &ChatThemeUpdate) {
+        let chat = match self.chat_id_of(&update.chat).await {
+            Ok(chat) => chat,
+            Err(e) => {
+                warn!("cannot place a WhatsApp chat theme change: {e}");
+                return;
+            }
+        };
+        let actor = update.sender.to_non_ad();
+        let sender = match self.identity(&actor, None).await {
+            Ok(id) => id,
+            Err(_) => actor.to_string(),
+        };
+        let message = NewMessage {
+            chat,
+            // The same change can arrive again: its message's id each time.
+            id: format!("theme-{}", update.message_id),
+            sender: sender.clone(),
+            sender_name: None,
+            from_me: update.is_from_me,
+            timestamp_ms: update.timestamp.as_millis(),
+            body: StoredBody::Group {
+                event: StoredGroupEvent::ThemeChanged {
+                    by: sender,
+                    cleared: update.clear_theme,
+                },
+            },
+            media: None,
+            status: Status::Sent,
+            wire_chat: update.chat.to_non_ad().to_string(),
+            wire_sender: actor.to_string(),
+            is_group: update.chat.is_group(),
+            reply_to: None,
+            forwarded: 0,
+        };
+        if let Err(e) = self.store.insert(message, false).await {
+            warn!("cannot keep a WhatsApp chat theme change: {e}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_changes_name_who_made_them() {
+        let name = |jid: &str| jid.split('@').next().unwrap_or(jid).to_owned();
+        let event = StoredGroupEvent::ThemeChanged {
+            by: "111@s.whatsapp.net".into(),
+            cleared: true,
+        };
+        assert_eq!(event.people(), ["111@s.whatsapp.net".to_owned()]);
+        assert_eq!(
+            state_change(&event, name),
+            StateChange::ChatThemeChanged {
+                user: "111".into(),
+                cleared: true
+            }
+        );
+    }
 
     #[test]
     fn shows_events_as_room_events() {

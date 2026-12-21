@@ -11,6 +11,7 @@
     <string name="call_participant_ringing_tile">%1$s · Ringing…</string>
     <!-- Matrix calls (calls/CallActivity.kt, CallNotifier.kt, CallService.kt). -->
     <string name="call_connecting">Connecting…</string>
+    <string name="call_poor_connection">Poor connection</string>
     <string name="call_ended">Call ended</string>
     <string name="call_encrypted">End-to-end encrypted</string>
     <string name="call_not_encrypted">Not encrypted</string>
@@ -101,4 +102,14 @@
     <string name="call_share_whole_screen">Whole screen</string>
     <string name="call_share_screen_n">Screen %1$d</string>
     <string name="call_share_windows">A window</string>
+    <!-- WhatsApp call links (call.whatsapp.com/voice/… or /video/…). -->
+    <string name="attach_call_link">Call link</string>
+    <string name="call_link_new_title">New call link</string>
+    <string name="call_link_join_title">Join WhatsApp call?</string>
+    <string name="call_link_join_voice">Someone shared a link to a WhatsApp voice call. Whoever made it may need to let you in first.</string>
+    <string name="call_link_join_video">Someone shared a link to a WhatsApp video call. Whoever made it may need to let you in first. Your camera starts off.</string>
+    <string name="call_link_calls_off">WhatsApp calls in Estuary are off (Settings › Preferences › Calls), so this link opens in WhatsApp.</string>
+    <string name="call_link_open">Open in WhatsApp</string>
+    <!-- The call screen's title for a call joined by link. -->
+    <string name="call_link_name">WhatsApp call</string>
 </resources>

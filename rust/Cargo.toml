@@ -50,8 +50,10 @@ matrix-sdk-ui ={ version = "=0.20.0", default-features = false, features = ["rus
 # sans-IO DTLS/SCTP `rtc-*` crates, MIT OR Apache-2.0). `voip-libopus`: the microphone is encoded
 # with libopus (BSD-3-Clause, built from source with cmake) in WhatsApp's own shape, one 60 ms
 # SILK frame per packet, which Android's encoder can't make and WhatsApp won't play otherwise.
-# Not `voip-mlow` (a reimplementation of Meta's own codec).
-whatsapp-rust = { version = "=0.8.0", default-features = false, features = ["tokio-runtime", "tokio-transport", "voip-encoded", "voip-libopus", "voip-relay-native"] }
+# Not `voip-mlow` (a reimplementation of Meta's own codec). `aws-lc-rs`: the WebSocket's TLS
+# through aws-lc-rs, as the rest of the core (since 0.9.0 the transport picks no provider without
+# one; the calls' DTLS keeps using ring, which whatsapp-rust builds for it).
+whatsapp-rust = { version = "=0.9.0", default-features = false, features = ["tokio-runtime", "tokio-transport", "aws-lc-rs", "voip-encoded", "voip-libopus", "voip-relay-native"] }
 # Voice notes and audio messages in apps without a system player for them (the desktop): reading
 # Ogg, Matroska/WebM and MP4 files and decoding AAC, MP3, FLAC, Vorbis and WAV/PCM. MPL-2.0 (file-level
 # copyleft: changes to its own files would be published; used unmodified). It has no Opus decoder:
@@ -67,15 +69,10 @@ opus = "=0.4.0"
 opusic-sys = "=0.7.9"
 # whatsapp-rust's Signal/session store. Without its `bundled-sqlite` feature it links the same
 # SQLite as matrix-sdk (through diesel 2.4 and libsqlite3-sys 0.39); two copies cannot coexist.
-whatsapp-rust-sqlite-storage = { version = "=0.8.0", default-features = false }
+whatsapp-rust-sqlite-storage = { version = "=0.9.0", default-features = false }
 # The versions below are the ones matrix-sdk already resolves, so no duplicates are compiled.
 # WhatsApp calls' audio packets go through these (whatsapp-rust's own versions; MIT OR Apache-2.0).
 async-channel = "=2.5.0"
-# Not used directly: pins the certificate generator of WhatsApp calls' relay handshake (rtc-dtls,
-# through whatsapp-rust). rcgen 0.14.11 makes P-384 keys by default, which rtc-dtls 0.21.1 rejects
-# ("dtls self-signed cert: Unsupported key_pair"), so no call connects; 0.14.10 makes P-256 ones.
-# MIT OR Apache-2.0.
-rcgen = { version = "=0.14.10", default-features = false }
 bytes = "=1.12.2"
 async-trait = "=0.1.92"
 chacha20poly1305 = "=0.11.0"
@@ -130,31 +127,25 @@ jni = "=0.22.4"
 paranoid-android = "=0.2.2"
 rustls-platform-verifier = "=0.7.1"
 
-# whatsapp-rust 0.8.0 with upstream fixes that aren't released yet, from our fork's `estuary-0.8`
-# branch (the v0.8.0 tag plus cherry-picked upstream commits):
-# - #2234 (upstream d950e60): group messages failed with "400 bad-request" since WhatsApp's server
-#   change of 2026-12-07 (whatsapp-rust #2233).
-# - #2239 (upstream f94f501, without its DTLS part: we pin rcgen 0.14.10 for that) and #2251
-#   (upstream 3843146): big groups sent slowly, every time, because members the server refused to
-#   look up were never cached and kept being looked up one by one (whatsapp-rust #2248).
-# - #2220, #2221, #2222, #2229 (upstream 694e818, ec6158a, d836cc5, ec30606): group call fixes
-#   (relay token in group updates, video in group calls, rekey receipts), for group calls in 0.5.0.
-# - Ours (0432a35, not upstream yet): answers a poll's creator added to their own poll were
+# whatsapp-rust 0.9.0 with one fix of ours that upstream doesn't have, from our fork's
+# `estuary-0.9` branch (the v0.9.0 tag plus that commit; not sent upstream, by choice):
+# - 7b23022 (first 0432a35 on `estuary-0.8`): answers a poll's creator added to their own poll were
 #   dropped (their key's from_me was read as ours, so decryption failed).
-# Every crate of that repository we use comes from the same commit; a mix with crates.io copies
-# would build two of each shared type. Once a release has these fixes: bump the pins above, delete
-# this section, and run `python tools/gen_licenses.py`.
+# The upstream fixes `estuary-0.8` carried (#2234, #2239, #2251, #2220, #2221, #2222, #2229) are all
+# in 0.9.0. Every crate of that repository we use comes from the same commit; a mix with crates.io
+# copies would build two of each shared type. Once a release has the fix: bump the pins above,
+# delete this section, and run `python tools/gen_licenses.py`.
 [patch.crates-io]
-whatsapp-rust = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-whatsapp-rust-sqlite-storage = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-whatsapp-rust-tokio-transport = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore-appstate = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore-binary = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
-waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "0432a35ada468c6d554af47470ce5ed1e87ae8db" }
+whatsapp-rust = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+whatsapp-rust-sqlite-storage = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+whatsapp-rust-tokio-transport = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore-appstate = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore-binary = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
+waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
 # matrix-sdk 0.20.0 with one addition, from our fork's `estuary-0.20` branch (upstream's
 # matrix-sdk-0.20.0 release commit, bc1c5da, plus ours; not sent upstream):
 # - 18f9f99: `Room::prepare_encryption`, public: what sending an encrypted message does first

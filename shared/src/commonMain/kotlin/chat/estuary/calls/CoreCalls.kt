@@ -151,6 +151,9 @@ class CoreCalls(
 
     override fun openInWhatsApp(chat: ChatRef) = Unit
 
+    override fun joinWhatsAppLink(accountId: String, link: String, name: String, video: Boolean) =
+        begin(callLinkChat(accountId, link), name, isDirect = false, video, answer = callLinkAnswer(link))
+
     /**
      * Answers a call ringing here: a WhatsApp call by its [callId]; a Matrix call is joined.
      * [video]: with the camera on.
@@ -386,6 +389,21 @@ class CoreCalls(
                 }
             }
 
+            override fun onPeerMuted(muted: Boolean) {
+                scope.launch {
+                    if (gen != generation) return@launch
+                    _state.update { it?.copy(peerMuted = muted) }
+                    refreshWhatsApp()
+                }
+            }
+
+            override fun onConnectionPoor(poor: Boolean) {
+                scope.launch {
+                    if (gen != generation) return@launch
+                    _state.update { it?.copy(poorConnection = poor) }
+                }
+            }
+
             override fun onCameraRefused() {
                 scope.launch {
                     if (gen != generation) return@launch
@@ -411,10 +429,11 @@ class CoreCalls(
             override fun onKeyframeNeeded() = Unit
         }
         val engine = core.get()
-        val joined = if (answer != null) {
-            engine.whatsappAnswerCall(chat, answer, false, listener)
-        } else {
-            engine.whatsappStartCall(chat, video, listener)
+        val link = callLinkOf(answer)
+        val joined = when {
+            link != null -> engine.whatsappJoinCallLink(chat.accountId, link, false, listener)
+            answer != null -> engine.whatsappAnswerCall(chat, answer, false, listener)
+            else -> engine.whatsappStartCall(chat, video, listener)
         }
         if (gen != generation) {
             leave(null, null, joined)
@@ -495,7 +514,12 @@ class CoreCalls(
         val own = if (state.cameraOn && source != null) CorePicture(source, OWN_PICTURE, screen = false) else null
         val tiles = if (!state.group) {
             buildList {
-                add(personTile(state.chat, state.name).copy(video = pictureOf(PEER_PICTURE, peerVideoOffMs, screen = false)))
+                add(
+                    personTile(state.chat, state.name).copy(
+                        video = pictureOf(PEER_PICTURE, peerVideoOffMs, screen = false),
+                        micOn = !state.peerMuted,
+                    ),
+                )
                 if (own != null) {
                     add(
                         CallTile(
@@ -536,7 +560,7 @@ class CoreCalls(
                             avatarUrl = person.personId,
                             isOwn = false,
                             speaking = false,
-                            micOn = true,
+                            micOn = !person.muted,
                             video = video,
                             screen = video != null && person.screenSharing,
                             handRaised = person.handRaised,

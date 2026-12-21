@@ -85,12 +85,14 @@ pub(crate) fn init() {
             // Its failed requests are logged with their whole URL, which can hold what the user
             // wrote (a link preview's link, with the text of a wa.me link). The errors reach us.
             .with_target("matrix_sdk::http_client", LevelFilter::OFF);
-        // WhatsApp calls' media and signalling (relay, SRTP, codec checks), in debug builds only.
+        // WhatsApp calls' media and signalling (relay, SRTP, codec checks, the group call service),
+        // in debug builds only.
         let filter = if cfg!(debug_assertions) {
             filter
-                .with_target("whatsapp_rust::voip", LevelFilter::INFO)
-                .with_target("whatsapp_rust::handlers::call", LevelFilter::INFO)
-                .with_target("wacore::voip", LevelFilter::INFO)
+                .with_target("whatsapp_rust::voip", LevelFilter::DEBUG)
+                .with_target("whatsapp_rust::handlers::call", LevelFilter::DEBUG)
+                .with_target("wacore::voip", LevelFilter::DEBUG)
+                .with_target("wacore::voip_control", LevelFilter::DEBUG)
         } else {
             filter
         };

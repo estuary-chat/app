@@ -230,6 +230,26 @@ fun ChatTimeline.typingFlow(): Flow<List<String>> = callbackFlow {
     awaitClose { handle.cancel(); handle.close() }
 }
 
+/** Who else is typing, or recording a voice message, in the chat. */
+fun ChatTimeline.typingActivityFlow(): Flow<TypingActivity> = callbackFlow {
+    val handle = subscribeTypingActivity(object : TypingActivityListener {
+        override fun onTypingActivity(activity: TypingActivity) {
+            trySend(activity)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
+/** A direct chat's other person: online, or when last seen (WhatsApp); nothing elsewhere. */
+fun ChatTimeline.presenceFlow(): Flow<PersonPresence> = callbackFlow {
+    val handle = subscribePresence(object : PresenceListener {
+        override fun onPresence(presence: PersonPresence) {
+            trySend(presence)
+        }
+    })
+    awaitClose { handle.cancel(); handle.close() }
+}
+
 /**
  * The chat's pinned messages (oldest pin first): now, then again whenever they change. Matrix
  * follows changes live; other networks emit once (read [ChatTimeline.pinned] again after a pin).

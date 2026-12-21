@@ -21,7 +21,7 @@ use whatsapp_rust::{
     Jid,
     prelude::Client,
     types::call::{CallAction, IncomingCall as WaCall},
-    voip::{CallEvent, CallHandle, ScreenShareState, VideoFrame, VideoState},
+    voip::{CallEvent, CallHandle, CallLinkMedia, ScreenShareState, VideoFrame, VideoState},
 };
 
 use super::{
@@ -52,6 +52,8 @@ pub struct Participant {
     /// What they send is their shared screen.
     pub screen: bool,
     pub hand_raised: bool,
+    /// Their microphone is muted, as they last said.
+    pub muted: bool,
 }
 
 /// Where someone of a group call is.
@@ -152,6 +154,7 @@ impl WhatsAppNetwork {
             Ok(handle) => handle,
             Err(e) => {
                 self.calls.busy.store(false, Ordering::SeqCst);
+                warn!("cannot start a WhatsApp group call: {e}");
                 return Err(CoreError::network(format!("cannot start the call: {e}")));
             }
         };
@@ -195,6 +198,7 @@ impl WhatsAppNetwork {
             Ok(handle) => handle,
             Err(e) => {
                 self.calls.busy.store(false, Ordering::SeqCst);
+                warn!("cannot answer a WhatsApp group call: {e}");
                 return Err(CoreError::network(format!("cannot answer the call: {e}")));
             }
         };
@@ -225,6 +229,70 @@ impl WhatsAppNetwork {
             call.set_camera(false);
         }
         Ok(call)
+    }
+
+    /// Joins the call of WhatsApp call link `link`; `video`: with the camera on, in a video
+    /// call. Whoever made the link may have people wait to be let in.
+    pub(super) async fn join_link_call(
+        &self,
+        client: &Arc<Client>,
+        link: &str,
+        video: bool,
+        events: Arc<dyn CallEvents>,
+    ) -> Result<Arc<NativeCall>, CoreError> {
+        let kind = link_media(link)
+            .ok_or_else(|| CoreError::invalid_argument("not a WhatsApp call link"))?;
+        let video_call = kind == CallLinkMedia::Video;
+        self.calls.claim()?;
+        let media = Media::new();
+        let voip = client.voip();
+        let mut builder = voip
+            .call_link(link, kind)
+            .audio_opus(media.mic_frames.clone(), media.speaker.clone());
+        if video_call {
+            let (source, sink) = media.camera.endpoints();
+            builder = builder.video(source, sink);
+        }
+        let handle = match builder.start().await {
+            Ok(handle) => handle,
+            Err(e) => {
+                self.calls.busy.store(false, Ordering::SeqCst);
+                warn!("cannot join a WhatsApp call by its link: {e}");
+                return Err(CoreError::network(format!("cannot join the call: {e}")));
+            }
+        };
+        info!("joined WhatsApp call {} by its link", handle.call_id());
+        // No chat to note it in.
+        let log = LogTo {
+            network: self.me.clone(),
+            call_id: handle.call_id().to_owned(),
+            chat: String::new(),
+            is_group: true,
+            caller: None,
+            video: video_call,
+            at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let camera = video_call && video;
+        let call = self.run_group(client, handle, log, media, camera, video_call, false, events);
+        if video_call && !video {
+            call.set_camera(false);
+        }
+        Ok(call)
+    }
+
+    /// A new WhatsApp call link (`video`: for a video call), to share: whoever opens it joins.
+    pub(super) async fn new_call_link(&self, client: &Client, video: bool) -> Result<String, CoreError> {
+        let kind = if video {
+            CallLinkMedia::Video
+        } else {
+            CallLinkMedia::Audio
+        };
+        let link = client
+            .voip()
+            .create_call_link(kind)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot make a call link: {e}")))?;
+        Ok(link.url())
     }
 
     /// A group call, followed until it ends.
@@ -264,11 +332,9 @@ impl WhatsAppNetwork {
 }
 
 impl NativeCall {
-    /// Group calls: tells the others our microphone is muted or not (the app also sends silence).
+    /// Tells the others our microphone is muted or not (the app also sends silence). Since
+    /// whatsapp-rust 0.9 calls with one person too: their app shows it.
     pub fn set_muted(self: &Arc<Self>, muted: bool) {
-        if !self.group {
-            return;
-        }
         self.muted.store(muted, Ordering::SeqCst);
         let call = self.clone();
         estuary_base::runtime::handle().spawn(async move {
@@ -437,6 +503,11 @@ impl NativeCall {
                             roster.publish(&self.handle, &*events).await;
                         }
                     }
+                    Ok(CallEvent::PeerMuteChanged { participant, muted }) => {
+                        if roster.set_muted(&participant, muted) {
+                            roster.publish(&self.handle, &*events).await;
+                        }
+                    }
                     Ok(CallEvent::Reaction { participant, emoji, removed, .. }) => {
                         events.reaction(roster.key_of(&participant), emoji.filter(|_| !removed));
                     }
@@ -523,6 +594,8 @@ struct RosterView {
     pids: HashMap<u32, String>,
     /// Keys of people whose camera is on (from their `<video>` states).
     cameras: HashSet<String>,
+    /// Keys of those whose microphone is muted.
+    muted: HashSet<String>,
     video_call: bool,
     /// What the app was last told.
     last: Option<Roster>,
@@ -539,6 +612,7 @@ impl RosterView {
             users: HashMap::new(),
             pids: HashMap::new(),
             cameras: HashSet::new(),
+            muted: HashSet::new(),
             video_call: false,
             last: None,
             states: HashSet::new(),
@@ -573,6 +647,16 @@ impl RosterView {
             self.cameras.insert(key)
         } else {
             self.cameras.remove(&key)
+        }
+    }
+
+    /// Notes someone muting or unmuting; `true` when that's news.
+    fn set_muted(&mut self, source: &Jid, muted: bool) -> bool {
+        let key = self.key_of(source);
+        if muted {
+            self.muted.insert(key)
+        } else {
+            self.muted.remove(&key)
         }
     }
 
@@ -647,6 +731,7 @@ impl RosterView {
                 video: self.cameras.contains(&key),
                 screen: either(&shared_screen),
                 hand_raised: either(&raised),
+                muted: self.muted.contains(&key),
                 key,
                 person,
                 name,
@@ -678,8 +763,28 @@ impl RosterView {
     }
 }
 
+/// Whether call link `link` is for a voice or a video call: the segment before its token
+/// (`call.whatsapp.com/voice/<token>`, `/video/`, also `web.whatsapp.com/call/voice/…`).
+fn link_media(link: &str) -> Option<CallLinkMedia> {
+    let path = link.split_once("://").map_or(link, |(_, rest)| rest);
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).skip(1).collect::<Vec<_>>();
+    parts.pop()?;
+    CallLinkMedia::from_url_segment(parts.pop()?)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_links_say_voice_or_video() {
+        use super::{CallLinkMedia, link_media};
+        assert_eq!(link_media("https://call.whatsapp.com/voice/AbC12"), Some(CallLinkMedia::Audio));
+        assert_eq!(link_media("https://call.whatsapp.com/video/AbC12?x=1#y"), Some(CallLinkMedia::Video));
+        assert_eq!(link_media("https://web.whatsapp.com/call/voice/AbC12"), Some(CallLinkMedia::Audio));
+        assert_eq!(link_media("https://call.whatsapp.com/AbC12"), None);
+        assert_eq!(link_media("https://call.whatsapp.com/chat/AbC12"), None);
+    }
+
     use super::*;
 
     #[test]

@@ -56,9 +56,10 @@ dependencies {
     // The tray's menu and the system's notifications (Nucleus; see the version catalog).
     implementation(libs.nucleus.tray)
     implementation(libs.nucleus.notification)
-    // Maps: the library, and MapLibre Native for this computer (Vulkan).
+    // Maps: the library, and MapLibre Native for this computer (every graphics API it has; Vulkan
+    // by default on Windows and Linux, Metal on macOS).
     implementation(libs.maplibre.compose)
-    runtimeOnly("org.maplibre.compose:maplibre-compose-runtime-vulkan-$hostOs-$hostArch:${libs.versions.maplibreCompose.get()}")
+    runtimeOnly("org.maplibre.compose:maplibre-compose-runtime-$hostOs-$hostArch:${libs.versions.maplibreCompose.get()}")
     testImplementation(libs.junit)
     "toolsImplementation"(compose.desktop.currentOs)
 }

@@ -89,6 +89,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import androidx.compose.runtime.rememberCoroutineScope
+import chat.estuary.platform.toast
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -372,6 +374,30 @@ private fun AccountRow(
     val app = LocalApp.current
     var editingLook by remember { mutableStateOf(false) }
     if (editingLook) AccountLookDialog(account, onDismiss = { editingLook = false })
+    // WhatsApp: asking the phone for all the history again.
+    var askingHistory by remember { mutableStateOf(false) }
+    val historyScope = rememberCoroutineScope()
+    if (askingHistory) {
+        SheetDialog(
+            onDismissRequest = { askingHistory = false },
+            title = { Text(stringResource(Res.string.full_history_title)) },
+            text = { Text(stringResource(Res.string.full_history_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    askingHistory = false
+                    historyScope.launch {
+                        try {
+                            app.core.get().whatsappRequestFullHistory(account.id)
+                            app.platform.toast(Res.string.full_history_asked)
+                        } catch (e: CoreException) {
+                            app.platform.toast(e.userMessage())
+                        }
+                    }
+                }) { Text(stringResource(Res.string.full_history_ask)) }
+            },
+            dismissButton = { TextButton(onClick = { askingHistory = false }) { Text(stringResource(Res.string.action_cancel)) } },
+        )
+    }
     val look = LocalAccountLooks.current.of(account.id)
     // The user's own picture on this account.
     val ownAvatar by produceState<String?>(null, account.id, account.displayName) {
@@ -473,6 +499,13 @@ private fun AccountRow(
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(Res.string.matrix_notif_title))
                             }
+                        }
+                    }
+                    if (account.network == NetworkKind.WHATS_APP && account.connection == ConnectionState.Connected) {
+                        TextButton(onClick = { askingHistory = true }) {
+                            Icon(painterResource(Res.drawable.ic_history), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(Res.string.settings_full_history))
                         }
                     }
                     if (account.network == NetworkKind.WHATS_APP && account.connection is ConnectionState.SignedOut) {

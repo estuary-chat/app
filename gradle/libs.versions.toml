@@ -79,10 +79,12 @@ composeMediaPlayer = "0.11.4"
 # Desktop Lottie stickers (MIT), the lite variant (no expressions, like lottie-android). 2.4.x is
 # the line for Compose Multiplatform 1.13.
 compottie = "2.4.0"
-# Desktop maps (BSD-3-Clause): MapLibre Native through its FFI and LWJGL, drawn with Vulkan into the
-# window's GPU surface. 0.20.x (built for Compose Multiplatform 1.12, runs on 1.13): 0.21's Windows
-# ARM64 runtime carries an x64 C runtime. The runtime artifact is per OS and CPU (desktop/build.gradle.kts).
-maplibreCompose = "0.20.0"
+# Desktop maps (BSD-3-Clause): MapLibre Native through its FFI and LWJGL, drawn into the window's GPU
+# surface. 0.22 is built for Compose Multiplatform 1.13: 0.20's previews (its snapshotter) called a
+# Compose 1.12 internal that 1.13 changed (NoSuchMethodError, so every preview fell back to plain),
+# and 0.21's Windows ARM64 runtime carried an x64 C runtime. 0.22 is built with Kotlin 2.5.0 (its
+# stdlib comes along). The runtime artifact is per OS and CPU (desktop/build.gradle.kts).
+maplibreCompose = "0.22.0"
 # Desktop tray and system notifications (MIT): Nucleus's tray (the system's own menu: Windows,
 # the StatusNotifierItem tray on Linux, the macOS menu bar) and notifications (Windows toasts,
 # Freedesktop notifications, macOS User Notifications), with their JNI libraries for each OS and

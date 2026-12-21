@@ -60,6 +60,14 @@ class CallActivity : EstuaryActivity() {
             context.startActivity(intent)
         }
 
+        /** Joins the call of WhatsApp call link [link] with account [accountId], shown as [name]. */
+        fun joinLink(context: Context, accountId: String, link: String, name: String, video: Boolean) {
+            val target = ChatTarget(callLinkChat(accountId, link), name, isDirect = false)
+            val intent = intent(context, ACTION_CALL, target, video, callLinkAnswer(link))
+            if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+
         fun intent(context: Context, action: String, target: ChatTarget, video: Boolean, eventId: String?): Intent =
             target.writeTo(Intent(context, CallActivity::class.java).setAction(action))
                 .putExtra(EXTRA_VIDEO, video)
@@ -232,7 +240,8 @@ class CallActivity : EstuaryActivity() {
                 begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false), intent.getStringExtra(EXTRA_EVENT))
             }
             ACTION_CALL -> ChatTarget.from(intent, ACTION_CALL)?.let { target ->
-                begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false))
+                // A call link's call comes with its link (see callLinkAnswer); else none.
+                begin(target, intent.getBooleanExtra(EXTRA_VIDEO, false), intent.getStringExtra(EXTRA_EVENT))
             }
         }
     }

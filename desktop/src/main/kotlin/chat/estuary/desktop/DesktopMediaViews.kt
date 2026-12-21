@@ -55,8 +55,16 @@ import io.github.alexzhirkevich.compottie.Compottie
 import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
 import io.github.alexzhirkevich.compottie.rememberLottiePainter
+import io.github.kdroidfilter.composemediaplayer.DefaultVideoPlayerState
 import io.github.kdroidfilter.composemediaplayer.InitialPlayerState
 import io.github.kdroidfilter.composemediaplayer.VideoPlayerState
+import io.github.kdroidfilter.composemediaplayer.windows.WindowsVideoPlayerState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.kdroidfilter.composemediaplayer.VideoPlayerSurface
 import io.github.kdroidfilter.composemediaplayer.createVideoPlayerState
 import kotlinx.coroutines.Dispatchers
@@ -77,9 +85,42 @@ internal object DesktopMediaViews : MediaViews {
     private fun rememberPlayer(): VideoPlayerState? {
         // Its native part loads on first use and throws an Error, not an Exception, if missing.
         val player = remember { runCatching { createVideoPlayerState() }.getOrNull() }
-        DisposableEffect(player) { onDispose { player?.dispose() } }
+        DisposableEffect(player) { onDispose { player?.let(::release) } }
         return player
     }
+
+    /** Where players are released (see [release]): off the UI thread, outliving the screen. */
+    private val releasing = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Releases [player] once no native open is running. ComposeMediaPlayer 0.11.4's Windows
+     * player frees its native instance in `dispose()` without waiting for an open still inside
+     * Media Foundation (`OpenMedia`, run on a worker thread under its `mediaOperationMutex`): a
+     * video leaving the screen just after it started opening crashed the whole app (an access
+     * violation in NativeVideoPlayer.dll; its unmerged PR #256). So `dispose()` runs holding
+     * that same mutex: after an open in progress, or before one that hasn't started yet (which
+     * it then cancels). One that doesn't finish in time is left unreleased rather than crash.
+     */
+    private fun release(player: VideoPlayerState) {
+        val lock = openLock(player) ?: return player.dispose()
+        releasing.launch {
+            withTimeoutOrNull(RELEASE_WAIT_MS) { lock.lock() } ?: return@launch
+            try {
+                player.dispose()
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
+    /** The lock the Windows player holds while it opens a file; null elsewhere. */
+    private fun openLock(player: VideoPlayerState): Mutex? = runCatching {
+        val windows = (player as? DefaultVideoPlayerState)?.delegate as? WindowsVideoPlayerState
+            ?: return null
+        WindowsVideoPlayerState::class.java.getDeclaredField("mediaOperationMutex")
+            .apply { isAccessible = true }
+            .get(windows) as? Mutex
+    }.getOrNull()
 
     /** In a message: muted and looping, or with [sound] once from the start. */
     @Composable
@@ -92,6 +133,8 @@ internal object DesktopMediaViews : MediaViews {
         val ended by rememberUpdatedState(onEnded)
         val progress by rememberUpdatedState(onProgress)
         LaunchedEffect(player, path, sound) {
+            // Only once it stays on screen a moment: scrolling past opens nothing.
+            if (!sound) delay(OPEN_DELAY_MS)
             player.loop = !sound
             player.volume = if (sound) 1f else 0f
             player.onPlaybackEnded = { if (sound) ended() }
@@ -226,4 +269,10 @@ internal object DesktopMediaViews : MediaViews {
 
     /** ComposeMediaPlayer's slider runs from 0 to 1000. */
     private const val SLIDER_MAX = 1000f
+
+    /** How long a video in a message is on screen before it opens. */
+    private const val OPEN_DELAY_MS = 300L
+
+    /** How long a release waits for an open in progress (see [release]). */
+    private const val RELEASE_WAIT_MS = 5_000L
 }

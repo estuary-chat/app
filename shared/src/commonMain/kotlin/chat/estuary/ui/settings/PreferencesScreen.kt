@@ -291,6 +291,13 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.whatsAppChannels,
         onChange = { on -> store.update { it.copy(whatsAppChannels = on) } },
     )
+    // Off while Estuary is in testing: a mistake there would delete messages.
+    SwitchRow(
+        title = stringResource(Res.string.prefs_whatsapp_sync_deletes),
+        summary = stringResource(Res.string.prefs_whatsapp_sync_deletes_summary),
+        checked = prefs.whatsAppSyncDeletes,
+        onChange = { on -> store.update { it.copy(whatsAppSyncDeletes = on) } },
+    )
     // The default for every space; each can differ (its menu, or a chat's long press).
     SwitchRow(
         title = stringResource(Res.string.prefs_group_space_chats),

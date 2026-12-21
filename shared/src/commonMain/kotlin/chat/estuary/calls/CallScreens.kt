@@ -192,8 +192,11 @@ private fun HeaderText(state: CallState, now: Long, modifier: Modifier) {
             state.encrypted -> stringResource(Res.string.call_encrypted)
             else -> stringResource(Res.string.call_not_encrypted)
         }
+        val poor = stringResource(Res.string.call_poor_connection).takeIf {
+            state.poorConnection && state.phase == CallPhase.Connected
+        }
         Text(
-            listOfNotNull(status.takeIf { it.isNotEmpty() }, lock).joinToString(" · "),
+            listOfNotNull(status.takeIf { it.isNotEmpty() }, poor ?: lock).joinToString(" · "),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

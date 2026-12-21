@@ -657,7 +657,13 @@ own sessions.
   copy, edit** (own text messages; WhatsApp allows 15 minutes) and **delete for everyone**.
 - **Typing** shows above the composer and is sent while typing. WhatsApp only sends typing to
   people who are online, so Estuary shows as online while a WhatsApp chat is open on screen (like
-  WhatsApp Web), and offline again when it closes.
+  WhatsApp Web), and offline again when it closes. WhatsApp also says "recording audio…"
+  (`NetworkTimeline::typing_activity`, `TypingActivity.recording`), sent every few seconds while
+  the user records a voice note (`set_recording`). A WhatsApp direct chat's header is meant to show
+  the other person online or last seen (`NetworkTimeline::presence`, from the presence updates
+  whatsapp-rust passes on once the chat subscribed), but in 0.8.1 nothing arrives: the debug
+  build's "following a WhatsApp contact's presence" line never shows, so `chat_opened` returns
+  before subscribing (suspect: the chat id not parsing as a `Jid`). To fix in a later build.
 - **Media:** pictures, stickers, videos, voice notes, audio and files in the timeline, fetched on
   demand into the app's cache (`EstuaryCore::load_media`; pictures under 8 MB load by
   themselves). A full-screen viewer zooms pictures and plays videos (media3), with share and
@@ -669,7 +675,12 @@ own sessions.
   and tells the app) or when the picture is opened full size. Matrix needs none of that: a new
   picture is a new URL. The app asks the core again every six hours (from its disk copy, mostly),
   and keys avatar images by a version bumped once a re-asked file may hold a new picture (Coil
-  keys files by their change time, but only loads again for a new request).
+  keys files by their change time, but only loads again for a new request). A WhatsApp file its
+  servers no longer have (404/410) is asked of the phone again (0.8.1, whatsapp-rust 0.9's
+  `media_reupload()`, `rust/crates/whatsapp/src/reupload.rs`): the phone uploads it anew and
+  answers with a new direct path, kept in the `reuploads` table so later downloads start there.
+  Such a download skips the encrypted-file hash check (`DownloadParams::reupload`): the new upload
+  is encrypted again, under the old media key; the plaintext hash is still checked.
 - **Sending:** the attach button picks photos and videos (several at once), takes a picture, or
   any file; each gets its own caption, pictures can be cropped, rotated and drawn on. Pictures are
   re-encoded to 1600 px (4096 px with HD), which also strips their location metadata; videos over
@@ -691,7 +702,23 @@ own sessions.
   (`poll_answers::open_added_answer`).
 - **Scheduled messages** (hold Send): kept on the device (`scheduled/Scheduled.kt`) and sent by
   an alarm (exact if the user allows it) through the core, like a notification reply; failed ones
-  are retried a few times, then wait for the user.
+  are retried a few times, then wait for the user. That stays the default ("From Estuary"). Since
+  0.8.1 WhatsApp chats can also have **WhatsApp keep it** ("On WhatsApp";
+  `rust/crates/whatsapp/src/scheduled.rs`): whatsapp-rust 0.9's `scheduled().prepare(…)`
+  seals the message under a fresh reveal key, sends the sealed envelope to the chat at once and
+  gives WhatsApp's server the key with the time, and the server hands everyone the key then
+  (`ScheduledMessageRevealed`). It works with Estuary closed, but only for text (and mentions), not
+  replies, and only where WhatsApp's `SCHEDULED_MESSAGES_SENDER_ENABLED` flag is on for the
+  account (else a clear error and the text stays in the composer). The user's held messages
+  (made here, or on the phone: their copy comes with the key) are kept in `scheduled_out`, shown
+  in the scheduled bar with Estuary's own and called off with `unschedule`; once WhatsApp posts
+  one, it's stored as sent. **Others' scheduled messages** can't be read before their time by
+  anyone (the key isn't on any device); their envelope waits in `sealed` and is opened on the
+  reveal. Meanwhile a placeholder (`StoredBody::Scheduled`, "Scheduled message · arrives …")
+  shows where it came, always: the user decided against a setting for it. WhatsApp itself shows
+  nothing, so tapping it explains. The placeholder doesn't notify, count as unread, move the chat
+  up or become its preview; the revealed message replaces it, dated then, and does all of those
+  (`Inserted::Revealed`).
 - **WhatsApp events:** phones now send invites to events WhatsApp keeps outside the chat, whose
   answers aren't messages; Estuary shows them as read-only cards (Add to calendar, Answer in
   WhatsApp) and lists upcoming ones across chats (Settings › Upcoming events).
@@ -795,6 +822,18 @@ own sessions.
   addresses, server ACL, room version and upgrade); WhatsApp groups get WhatsApp's group settings
   (who may edit info, send and add people, approvals, disappearing messages). Members' roles are a
   choice (Admin, Moderator, Member or a custom power level), changeable only where allowed.
+  Since 0.8.1 WhatsApp groups also have WhatsApp's newer settings: reports to admins, limiting
+  frequently forwarded messages, recent history for new members, and only admins sharing the
+  invite link (`ChatChange::AdminReports`, `RestrictForwarded`, `HistoryForNewMembers`,
+  `OnlyAdminsShareLink`); WhatsApp chats mute for 8 hours, a week or always
+  (`ChatChange::MuteUntil`, shown as "Muted until …"), and can be cleared or deleted here and on
+  the phone (`Network::clear_chat`, app-state `clearChat` / `deleteChat` with the chat's last
+  message as the range; media deleted too). The phone's clears, deletes and "delete for me" apply
+  here as they sync (`rust/crates/whatsapp/src/sync_actions.rs`). Both directions wait for
+  Preferences › "Clear and delete WhatsApp chats with your phone" (`whatsAppSyncDeletes`,
+  `set_whatsapp_sync_deletes`), off by default while Estuary is in testing, at the user's call: a
+  bug there deletes messages. While it's off, the rows don't show, the core refuses, and the
+  phone's deletions are logged and skipped (not applied later). Stars sync either way.
   A picture set on a chat can be removed (`ChatDetails.has_own_avatar`: Matrix's `m.room.avatar`,
   a WhatsApp group's photo); in a Matrix direct chat that's "Use their own photo", since the room's
   picture hides the other person's.
@@ -907,14 +946,29 @@ own sessions.
 - **Chat looks:** a wallpaper (colour or picture, dimmed), swipe-to-reply on or off, Matrix room
   events shown or hidden.
 - **People:** tap a name for their profile (About / status, role, Message, Block). Long-press any
-  profile picture to see it full size (pinch or double-tap to zoom).
+  profile picture to see it full size (pinch or double-tap to zoom). WhatsApp profiles (0.8.1) add
+  a business's details (category, description, address, email, website), Save / Rename contact
+  (whatsapp-rust 0.9's `save_contact`, which reaches the phone's WhatsApp contacts) and the
+  security code (the 60-digit Signal fingerprint, the phone-number form when the number is known,
+  as WhatsApp's apps show it).
+- **WhatsApp groups, more (0.8.1):** an admin deletes others' messages for everyone (revoke as
+  admin, naming the original sender); where a group allows it, members report a message to the
+  admins (`report_messages_to_admins`); pins last 24 hours, 7 days or 30 days, as WhatsApp asks;
+  group invitations sent as messages show as a card with Join; changes to WhatsApp's shared chat
+  theme show as a line ("… changed the chat theme", `StateChange::ChatThemeChanged`), but the
+  theme isn't applied: its colour schemes and wallpapers are IDs into WhatsApp's own catalogue,
+  which Estuary doesn't have, and Estuary's chat looks are its own.
+- **Get history again** (0.8.1, Settings, on a WhatsApp account): asks the phone for the full
+  history sync again (`request_full_history_sync`); it arrives and is imported like the one at
+  linking.
 - **Accounts:** profile (name, photo, About / status), privacy (read receipts, typing; WhatsApp's
   who-can-see settings; blocked people), one account per tab via a long press on Chats or Spaces.
 - **Chat lists** (0.6.0): filter chips after the fixed filters in the Chats tab; long-press a chat ›
   Add to list. WhatsApp: its own lists, i.e. labels of list type `CUSTOM` in the `regular`
   app-state collection, which whatsapp-rust keeps (`Client::labels()`); a new list gets the next
-  numeric label id, the next order and colour, sent as a whole `LabelEditAction`
-  (`rust/crates/whatsapp/src/lists.rs`). Stores linked before whatsapp-rust kept labels are rebuilt
+  numeric label id, the next order and colour, written whole with whatsapp-rust 0.9's
+  `labels().guard()?.write_label` (a rename keeps the label's colour and order;
+  `rust/crates/whatsapp/src/lists.rs`). Stores linked before whatsapp-rust kept labels are rebuilt
   once per run. Matrix (`rust/crates/matrix/src/lists.rs`): a list is a private, unencrypted space
   only the user is in, created with a `chat.estuary.list` state event (content `{}`); its chats are
   `m.space.child` events with `{"via":[own server]}` (removed with `{}`). Sliding sync's required
@@ -1165,14 +1219,15 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
   like the official apps', Opus instead of WhatsApp's own MLOW codec, which WhatsApp could notice).
   Voice and video calls with one person, made and answered on the same call screen as Matrix
   calls (tiles, our camera small in the corner, picture-in-picture, screen sharing).
-  - **The core** (`rust/crates/whatsapp/src/calls.rs`) uses whatsapp-rust 0.8's `voip-encoded` and
+  - **The core** (`rust/crates/whatsapp/src/calls.rs`) uses whatsapp-rust 0.9's `voip-encoded` and
     `voip-relay-native` features: its signalling, relays and SRTP, with WhatsApp's native-Opus
     profile (16 kHz, one packet per 60 ms, PT 120), and `voip-libopus` to encode the microphone
     the way WhatsApp's apps do: one 60 ms SILK frame per packet, 24 kbit/s (libopus, BSD-3-Clause,
     built with CMake; Windows builds use the SDK's Ninja). Android's own encoder can't make that
     shape (20 ms frames), and WhatsApp receives but doesn't play other shapes. Not `voip-mlow` (a
-    reimplementation of Meta's codec). rcgen is pinned to 0.14.10: 0.14.11's P-384 keys break the
-    relay's DTLS handshake. Answering a call with one person, the core also sends the answering
+    reimplementation of Meta's codec). The relay's DTLS certificate takes a P-256 key, which
+    whatsapp-rust 0.9 asks rcgen for itself (0.8 took rcgen's default, P-384 from 0.14.11, which
+    the relay refused, so 0.8.0 pinned rcgen 0.14.10). Answering a call with one person, the core also sends the answering
     side's `<relaylatency>` (the relay its media dials) and `<transport>` (round 1), each in a
     `<call>` with an `id` (`announce_callee_relay` in `calls.rs`): whatsapp-rust sends these only
     as the caller (its #1098, #1794), and without them the relay carried nothing to or from the
@@ -1224,6 +1279,16 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
     `camera_mac.m` (NV12 at 640×480, asking for permission the first time) instead of nokhwa,
     whose macOS backend labels every frame grey; sharing the screen goes through ScreenCaptureKit,
     with macOS's own picker, and macOS asks for Screen Recording itself.
+  - **0.8.1:** the other side's mute shows on their tile (`PeerMuteChanged`; in group calls each
+    participant's), and "Poor connection" while their sound stalls (`AudioReceptionStalled` /
+    `AudioSilent`, cleared by the next packet); muting in a one-to-one call is announced too.
+    **Call links** (`call.whatsapp.com/voice/<token>`, `/video/`): tapping one asks, then joins
+    with whatsapp-rust 0.9's `voip().call_link(…)`, which runs as a group call (its waiting room
+    included: the call connects once its maker lets the user in); "Call link" in a WhatsApp chat's
+    attach menu makes one (`create_call_link`) into the composer. A link's call has no chat, so the
+    call screens get the link as its chat id and carry it where a ringing call's id goes
+    (`calls/CallLinks.kt`: `callLinkAnswer`), through Android's call activity unchanged. With
+    WhatsApp calls in Estuary off, the link opens in WhatsApp.
   - **Ringing:** offers ring like Matrix calls (full screen, Answer/Decline, missed call), only
     when the WhatsApp app isn't installed unless "Ring here too" is on. Ringing stops when the
     caller gives up or another of your devices answers or declines. Estuary asks once at start to
@@ -1257,7 +1322,8 @@ default") open in Estuary (`links/WhatsAppLink.kt`, `links/DeepLinks.kt`):
   to join (approval needed) or Open;
 - with several WhatsApp accounts, a sheet asks which one; with none, the browser.
 
-Call links and the website open like other links; channel links (`whatsapp.com/channel/…`) open
+Call links (`call.whatsapp.com/voice|video/<token>`, also `web.whatsapp.com/call/…`) ask, then
+join the call in Estuary (see Calls). The website opens like other links; channel links (`whatsapp.com/channel/…`) open
 a sheet with the channel and Follow (see below). Settings › Preferences › Links › "Open
 WhatsApp links in the browser" sends them to the browser instead, naming the browser so neither
 Estuary nor WhatsApp catches them.
@@ -1318,6 +1384,23 @@ offers is used (no hand-built requests): `client.status()` and `client.newslette
   OpenStreetMap's site). Previews are pictures from its snapshotter, kept in the cache. The viewer's
   card, markers and buttons are shared with Android (`shared/…/timeline/MapParts.kt`); the picker
   starts on the world map (there's no location on the desktop) and sends the place under its pin.
+  Since 0.8.1 it's MapLibre Compose 0.22, built for Compose 1.13: 0.20's snapshotter called a
+  Compose 1.12 internal (`SkiaGraphicsContext`'s constructor) that 1.13 changed, so every preview
+  failed with `NoSuchMethodError` and fell back to the plain card. Its runtime carries every
+  graphics API for the platform (Vulkan by default on Windows and Linux) and the window host is
+  `ProvideDesktopMapPresentationHost(rememberDesktopAwtMapPresentationHost(window))`. An opt-in
+  test draws one preview the app's way (`ESTUARY_MAP_CHECK=1 ./gradlew :desktop:test --tests
+  '*MapSnapshotCheck*'`; network and GPU needed), and fails on a blank picture.
+- **Videos on the desktop** (`desktop/…/DesktopMediaViews.kt`): ComposeMediaPlayer, one player
+  per video on screen. Its Windows player (0.11.4) frees its native instance in `dispose()`
+  without taking the `mediaOperationMutex` its `openUri` holds around Media Foundation's open, so
+  a video leaving the screen just after it began opening crashed the whole app (an access
+  violation in NativeVideoPlayer.dll, seen twice on 2026-12-21; upstream PR #256, never merged:
+  the library now lives in Nucleus). Estuary releases players off the UI thread holding that
+  mutex (read by reflection; the desktop build isn't obfuscated), so a release waits for an open
+  in progress or cancels one that hasn't started; one that doesn't finish in 5 s is left
+  unreleased rather than crash. A video in a message opens only after 300 ms on screen, so
+  scrolling past opens nothing.
 - **The desktop's app lock and chat lock** (`shared/…/privacy/PasscodeLock.kt`): there's no system
   prompt the app can use on every desktop (Windows Hello is WinRT-only, Linux has none), so both
   use a passcode of Estuary's own, kept only as a salted PBKDF2-SHA256 hash (600,000 rounds); wrong
@@ -1426,7 +1509,12 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   WhatsApp's download URLs expire, these don't.
 - **One person, one chat.** WhatsApp addresses people by phone number (`@s.whatsapp.net`) or by
   LID (`@lid`). Every form we see maps to one stable identity id (the phone number when known), and
-  identities found to be the same person are merged.
+  identities found to be the same person are merged. A link that would make two people one (two
+  LIDs under one id, or two ids that each have a number) is left out (`would_join_two_people`):
+  0.8.0 paired a group call's creator with the number of whoever rang, and so merged people. On
+  start, 0.8.1 splits people merged that way again by whatsapp-rust's LID↔number map
+  (`split_merged_people`; a form it can't place stays with the id) and syncs the address book
+  again, as the merge kept only one person's name.
 - **Names:** a person shows under the name in the phone's contacts (with the contacts permission,
   Settings › Names from phone contacts; `phonebook` table, re-read when contacts change), else the
   name in the WhatsApp address book (app state sync), else the name they chose (push name), else
@@ -1445,8 +1533,17 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   kept. Relinking a different number starts with an empty store.
 - **Presence:** Estuary sets itself unavailable after connecting, so running in the background
   neither shows the user online nor silences notifications on the phone.
+- **Post-quantum (0.8.1):** one-to-one sessions use PQXDH (ML-KEM, through libcrux) when
+  WhatsApp's server says to (`ClientOptions.pq_signal_policy = FollowServer`); whatsapp-rust notes
+  it isn't verified against WhatsApp's apps yet. Group messages (sender keys) aren't post-quantum,
+  and 0.9's post-quantum Noise handshake isn't used by its connection code, so the connection to
+  WhatsApp isn't either.
 - **Patched library:** whatsapp-rust comes from our fork,
-  [estuary-chat/whatsapp-rust](https://github.com/estuary-chat/whatsapp-rust), branch `estuary-0.8`:
+  [estuary-chat/whatsapp-rust](https://github.com/estuary-chat/whatsapp-rust). Since 0.8.1, branch
+  `estuary-0.9`: the v0.9.0 tag plus one fix of ours, not sent upstream by choice (7b23022:
+  answers a poll's creator added to their own poll were dropped, because the add-answer's
+  key was read as ours; first 0432a35 on `estuary-0.8`). Every upstream fix `estuary-0.8` carried
+  is in 0.9.0. Until 0.8.0 it was branch `estuary-0.8`:
   the v0.8.0 tag plus upstream fixes that aren't released yet, cherry-picked (`git cherry-pick -x`).
   The workspace's `rust/Cargo.toml` has a `[patch.crates-io]` that points every crate of that repository at one commit
   of it and lists the fixes. The first: since WhatsApp's server change of 2026-12-07, 0.8.0's
@@ -1460,7 +1557,7 @@ store through `rustls-platform-verifier`, which calls into the JVM:
   (upstream #2248 measured 6–45 s sends drop to under 2 s). Four more for group calls in 0.5.0
   (#2220, #2221, #2222, #2229: relay tokens in group updates, starting video in a group call,
   rekey receipts). To add a fix: cherry-pick it onto
-  `estuary-0.8`, push, and move the `rev`s. Once a release has the fixes, drop the section.
+  `estuary-0.9`, push, and move the `rev`s. Once a release has the fixes, drop the section.
 - **TLS:** WhatsApp's WebSocket uses rustls with the compiled-in Mozilla roots (webpki-roots); its
   HTTP (version check, media) goes through reqwest with the Android trust store, like Matrix.
   Both rustls crypto backends are linked, so the core installs aws-lc-rs as the process default.
@@ -1518,7 +1615,9 @@ already resolves, so nothing is compiled twice):
 | Crate | Version | License |
 |---|---|---|
 | matrix-sdk, matrix-sdk-ui, matrix-sdk-base (identity states) | 0.20.0 (our fork's `estuary-0.20` branch, see `rust/Cargo.toml`) | Apache-2.0 |
-| whatsapp-rust, whatsapp-rust-sqlite-storage (+ wacore, waproto, tokio transport) | 0.8.0 (our fork's `estuary-0.8` branch, see `rust/Cargo.toml`) | MIT |
+| whatsapp-rust, whatsapp-rust-sqlite-storage (+ wacore, waproto, tokio transport) | 0.9.0 (our fork's `estuary-0.9` branch, see `rust/Cargo.toml`) | MIT |
+| libcrux-ml-kem (+ libcrux-intrinsics, -platform, -secrets, -sha3, -traits; WhatsApp's post-quantum sessions, transitive) | 0.0.12 | Apache-2.0 |
+| sha1_smol (transitive, whatsapp-rust 0.9) | 1.0.1 | BSD-3-Clause |
 | diesel, diesel_migrations (via the WhatsApp store) | 2.4.0 | MIT OR Apache-2.0 |
 | buffa (WhatsApp protobuf runtime, transitive) | 0.9.2 | Apache-2.0 |
 | ring (WhatsApp WebSocket TLS, transitive) | 0.17.14 | Apache-2.0 AND ISC |
@@ -1600,8 +1699,8 @@ Desktop only (`desktop/`, also in `gradle/libs.versions.toml`):
 | └ FileKit (filekit-core) 0.14.2, kotlinx-io 0.9.0; lifts kotlinx-datetime to 0.8.0 and kotlinx-serialization to 1.11.0 on the desktop | | MIT / Apache-2.0 |
 | Compottie lite (Lottie stickers; 2.4.x is the line for Compose 1.13) | 2.4.0 | MIT |
 | └ Keight (keight-core) 0.0.07, Okio 3.16.4 | | MIT / Apache-2.0 |
-| MapLibre Compose (maps; built for Compose 1.12, runs on 1.13; 0.21's Windows ARM64 runtime carries an x64 C runtime) | 0.20.0 | BSD-3-Clause |
-| └ MapLibre Native FFI 0.202610.0 (the Vulkan runtime for this CPU; its bundled notices are copied into the licence list), LWJGL 3.4.2, spatial-k 0.8.0, dbus-java 5.2.2 (Linux), htmlconverter 1.1.1 | | BSD-2-Clause and others / BSD-3-Clause / MIT / MIT / Apache-2.0 |
+| MapLibre Compose (maps; built for Compose 1.13 and Kotlin 2.5.0, whose stdlib comes along; 0.20's previews failed on Compose 1.13, 0.21's Windows ARM64 runtime carried an x64 C runtime) | 0.22.0 | BSD-3-Clause |
+| └ MapLibre Native FFI 0.202612.5 (the runtime for this OS and CPU, with Microsoft's DirectX Shader Compiler on Windows, redistributable; its bundled notices are copied into the licence list), LWJGL 3.4.2, spatial-k 0.8.0, dbus-java 5.2.2 (Linux), htmlconverter 1.1.1 | | BSD-2-Clause and others (DXC: Microsoft's terms, MIT, LLVM) / BSD-3-Clause / MIT / MIT / Apache-2.0 |
 | Java runtime in the installers (jlink, from the JDK that builds them) | 25 | GPL-2.0 with the Classpath Exception |
 
 Assets:
@@ -1621,8 +1720,9 @@ Kotlin 2.4 now, so it can move up (not done yet). Coil follows Compose Multiplat
 
 Compose 1.13 (BOM 2026.12.00, Compose Multiplatform 1.13.0) needs compileSdk 37.1 (all three
 Android modules): AGP downloads SDK Platform 37.1 when it's missing, and the CI image installs it
-(ci/Dockerfile). The rich-text editor, MapLibre Compose and ComposeMediaPlayer are built for
-Compose 1.12 and run on 1.13 unchanged.
+(ci/Dockerfile). The rich-text editor and ComposeMediaPlayer are built for Compose 1.12 and run
+on 1.13 unchanged. MapLibre Compose 0.20 didn't (its snapshotter used a 1.12 internal), so it's
+0.22, built for 1.13.
 
 ## Known limitations
 
@@ -1632,9 +1732,13 @@ Compose 1.12 and run on 1.13 unchanged.
   (Settings › Verification).
 - **WhatsApp history** starts with what the phone sends at linking; scrolling past it asks the
   phone for older messages (50 at a time), which needs the phone online.
-- **Media:** WhatsApp files expire on WhatsApp's servers after a while; old ones then fail to
-  download (asking the phone to upload them again isn't wired up yet). Matrix galleries (MSC4274)
-  aren't used: several pictures go as separate messages.
+- **Media:** WhatsApp files expire on WhatsApp's servers after a while; old ones are then asked
+  of the phone again, which needs it online (and still having the file). Matrix galleries
+  (MSC4274) aren't used: several pictures go as separate messages.
+- **WhatsApp privacy:** "My contacts except…" can't be offered: whatsapp-rust 0.9 can send the
+  excluded list but not read it (or its hash) back, so Estuary couldn't show or keep the list.
+  Chat themes show as a line only (see "Chats, groups and more"). Scheduling on WhatsApp is text
+  only and not for replies (Estuary's own scheduling does the rest).
 - **Notifications** need the service: if Android stops it (battery optimisation on, or a
   "force stop"), nothing arrives until the app is opened again.
 - **App lock:** on Android 12 the last screen can still show in recent apps (hiding it there needs

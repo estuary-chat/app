@@ -37,6 +37,14 @@ pub struct NetworkSpace {
     pub is_top_level: bool,
 }
 
+/// A message starred or unstarred somewhere else (WhatsApp: on the phone), for Estuary's
+/// starred messages to follow.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StarChange {
+    Starred(Box<crate::api::types::StarredMessage>),
+    Unstarred { chat_id: String, event_id: String },
+}
+
 /// One signed-in account on one network.
 #[async_trait]
 pub trait Network: Send + Sync {
@@ -147,6 +155,8 @@ pub trait Network: Send + Sync {
             role: None,
             level: None,
             is_blocked: false,
+            business: None,
+            is_contact: false,
         })
     }
 
@@ -206,6 +216,18 @@ pub trait Network: Send + Sync {
     /// Deletes a message for the user only. `Ok(false)`: the network can't, hide it locally.
     async fn delete_for_me(&self, _chat_id: &str, _event_id: &str) -> Result<bool, CoreError> {
         Ok(false)
+    }
+
+    /// Messages starred or unstarred elsewhere, as it happens. Networks that don't sync stars
+    /// say nothing.
+    fn star_changes(&self) -> BoxStream<'static, StarChange> {
+        futures_util::stream::empty().boxed()
+    }
+
+    /// Deletes the chat's messages for the user (WhatsApp: synced to the phone), keeping the
+    /// chat; `delete_chat`: the chat goes from the list too (a new message brings it back).
+    async fn clear_chat(&self, _chat_id: &str, _delete_chat: bool) -> Result<(), CoreError> {
+        Err(CoreError::unsupported("chats can't be cleared here"))
     }
 
     /// The files of all chats' messages as `(chat, media source)`, main files and thumbnails, to
@@ -585,6 +607,12 @@ pub trait NetworkTimeline: Send + Sync {
     /// Pins or unpins a message for everyone.
     async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError>;
 
+    /// Pins a message for everyone for `seconds` (WhatsApp: a day, a week or 30 days), or
+    /// (`None`) until it is unpinned. Networks without timed pins pin until unpinned.
+    async fn pin_for(&self, event_id: &str, _seconds: Option<u64>) -> Result<(), CoreError> {
+        self.pin(event_id, true).await
+    }
+
     /// The chat's pinned messages, oldest pin first.
     async fn pinned(&self) -> Result<Vec<PinnedMessage>, CoreError>;
 
@@ -741,6 +769,29 @@ pub trait NetworkTimeline: Send + Sync {
     /// Tells the others whether the user is typing.
     async fn set_typing(&self, typing: bool) -> Result<(), CoreError>;
 
+    /// Tells the others whether the user is recording a voice message (WhatsApp). Elsewhere
+    /// nothing is said.
+    async fn set_recording(&self, _recording: bool) -> Result<(), CoreError> {
+        Ok(())
+    }
+
     /// Names of the others typing, whenever that changes.
     fn typing(&self) -> BoxStream<'static, Vec<String>>;
+
+    /// Like [`Self::typing`], telling typing from recording a voice message where the network
+    /// does (WhatsApp). Use one of the two, not both.
+    fn typing_activity(&self) -> BoxStream<'static, crate::api::types::TypingActivity> {
+        self.typing()
+            .map(|typing| crate::api::types::TypingActivity {
+                typing,
+                recording: Vec::new(),
+            })
+            .boxed()
+    }
+
+    /// Direct chats: whether the other person is online or when they last were, now (if known)
+    /// and on every change. Networks without presence yield nothing.
+    fn presence(&self) -> BoxStream<'static, crate::api::types::PersonPresence> {
+        futures_util::stream::empty().boxed()
+    }
 }

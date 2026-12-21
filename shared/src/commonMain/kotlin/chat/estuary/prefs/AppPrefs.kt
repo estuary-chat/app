@@ -206,6 +206,12 @@ data class AppPrefs(
      * their own). Off until turned on: until then nothing about channels is fetched.
      */
     val whatsAppChannels: Boolean = false,
+    /**
+     * WhatsApp: clearing and deleting chats (and messages deleted for yourself) go both ways
+     * between Estuary and the phone; Clear chat and Delete chat show in chat info. Off until
+     * turned on while Estuary is in testing: a mistake there deletes messages.
+     */
+    val whatsAppSyncDeletes: Boolean = false,
     /** The desktop: the unread count on the taskbar icon. */
     val taskbarBadge: TaskbarBadge = TaskbarBadge.UnreadChats,
     /**
@@ -344,6 +350,7 @@ class AppPrefsStore(
             showChatSpace = bool("show_chat_space", defaults.showChatSpace),
             whatsAppStatus = bool("whatsapp_status", defaults.whatsAppStatus),
             whatsAppChannels = bool("whatsapp_channels", defaults.whatsAppChannels),
+            whatsAppSyncDeletes = bool("whatsapp_sync_deletes", defaults.whatsAppSyncDeletes),
             taskbarBadge = stored.getString("taskbar_badge")
                 ?.let { name -> TaskbarBadge.entries.firstOrNull { it.name == name } } ?: defaults.taskbarBadge,
             groupSpaceChats = bool("group_space_chats", defaults.groupSpaceChats),
@@ -422,6 +429,7 @@ class AppPrefsStore(
         putBoolean("show_chat_space", p.showChatSpace)
         putBoolean("whatsapp_status", p.whatsAppStatus)
         putBoolean("whatsapp_channels", p.whatsAppChannels)
+        putBoolean("whatsapp_sync_deletes", p.whatsAppSyncDeletes)
         putString("taskbar_badge", p.taskbarBadge.name)
         putBoolean("group_space_chats", p.groupSpaceChats)
         putStringSet("grouped_spaces", p.spaceGrouping.filterValues { it }.keys.toSet())

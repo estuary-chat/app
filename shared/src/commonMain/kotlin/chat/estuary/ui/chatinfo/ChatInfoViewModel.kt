@@ -91,6 +91,12 @@ class ChatInfoViewModel(private val holder: CoreHolder, val chat: ChatRef) : Vie
         _state.update { it.copy(left = true) }
     }
 
+    /** Deletes the chat's messages here and on the phone (WhatsApp); [delete]: the chat goes too. */
+    fun clearChat(delete: Boolean, done: String) = act(if (delete) null else done) {
+        holder.get().clearChat(chat, delete)
+        if (delete) _state.update { it.copy(left = true) }
+    }
+
     suspend fun inviteLink(reset: Boolean): String? = try {
         holder.get().inviteLink(chat, reset)
     } catch (e: CoreException) {

@@ -196,6 +196,11 @@ pub(super) async fn details(
         only_admins_add: None,
         approval_required: None,
         disappearing_seconds: None,
+        muted_until_ms: None,
+        admin_reports: None,
+        restrict_forwarded: None,
+        history_for_new_members: None,
+        only_admins_share_link: None,
         peer_username: None,
         has_own_avatar,
     })
@@ -501,7 +506,12 @@ pub(super) async fn change(
         | ChatChange::OnlyAdminsEditInfo { .. }
         | ChatChange::OnlyAdminsAdd { .. }
         | ChatChange::ApprovalRequired { .. }
-        | ChatChange::Disappearing { .. } => Err(CoreError::unsupported("a WhatsApp setting")),
+        | ChatChange::Disappearing { .. }
+        | ChatChange::MuteUntil { .. }
+        | ChatChange::AdminReports { .. }
+        | ChatChange::RestrictForwarded { .. }
+        | ChatChange::HistoryForNewMembers { .. }
+        | ChatChange::OnlyAdminsShareLink { .. } => Err(CoreError::unsupported("a WhatsApp setting")),
     }
 }
 

@@ -47,10 +47,13 @@ pub(crate) struct PollExtras {
     /// A quiz with this right answer.
     pub(crate) correct: Option<String>,
 }
+mod reupload;
 mod rich;
+pub mod scheduled;
 mod settings;
 mod status;
 mod sticker_import;
+mod sync_actions;
 mod timeline;
 mod updates;
 mod view_once;
@@ -69,7 +72,7 @@ use std::{
 use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{Mutex, mpsc, watch};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use whatsapp_rust::{
     Jid,
     pair_code::PairCodeOptions,
@@ -113,6 +116,8 @@ use estuary_base::{
 pub fn set_updates(status: bool, channels: bool) -> (bool, bool) {
     updates::set(status, channels)
 }
+
+pub use sync_actions::set_sync_deletes;
 
 /// Receives the QR codes and the outcome of linking an account. estuary-core passes Kotlin's
 /// `WhatsAppLinkListener` through it.
@@ -291,6 +296,12 @@ pub struct WhatsAppNetwork {
     locked_chats: watch::Sender<Vec<String>>,
     /// Who is typing where.
     typing: tokio::sync::broadcast::Sender<Typing>,
+    /// Whether people are online or when they last were, by their direct chat's id: the latest
+    /// heard (WhatsApp says it once on subscribing, then on changes), and the changes.
+    presence: StdMutex<HashMap<String, estuary_base::api::types::PersonPresence>>,
+    presence_changes: tokio::sync::broadcast::Sender<(String, estuary_base::api::types::PersonPresence)>,
+    /// Messages starred or unstarred on the phone (see `sync_actions`).
+    star_changes: tokio::sync::broadcast::Sender<estuary_base::networks::StarChange>,
     /// Avatars (`avatar_url`s) whose picture changed (see `Network::avatar_changes`).
     avatar_changes: tokio::sync::broadcast::Sender<String>,
     /// Status updates came, went or were seen (see `status`).
@@ -327,6 +338,8 @@ pub(crate) struct Typing {
     pub(crate) sender: String,
     pub(crate) name: String,
     pub(crate) composing: bool,
+    /// Recording a voice message (while `composing`).
+    pub(crate) recording: bool,
 }
 
 /// Hands every client event of one session to its event loop, in order. Runs inline on the
@@ -386,6 +399,9 @@ impl WhatsAppNetwork {
             removed: tokio::sync::broadcast::channel(32).0,
             locked_chats: watch::channel(Vec::new()).0,
             typing: tokio::sync::broadcast::channel(32).0,
+            presence: StdMutex::new(HashMap::new()),
+            presence_changes: tokio::sync::broadcast::channel(16).0,
+            star_changes: tokio::sync::broadcast::channel(64).0,
             avatar_changes: tokio::sync::broadcast::channel(64).0,
             status_changes: tokio::sync::broadcast::channel(16).0,
             calls: calls::Calls::new(),
@@ -431,8 +447,14 @@ impl WhatsAppNetwork {
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (events_tx, events_rx) = mpsc::unbounded_channel();
+        // Post-quantum (PQXDH) 1:1 sessions where WhatsApp turns them on, as WhatsApp Web does:
+        // the server's A/B props decide, and the session store keeps the Kyber prekeys. Sessions
+        // made before stay as they are. (whatsapp-rust 0.9 keeps it opt-in: live interop is new.)
+        let mut options = whatsapp_rust::ClientOptions::default();
+        options.pq_signal_policy = whatsapp_rust::PqSignalPolicy::FollowServer;
         let bot = Bot::builder()
             .with_backend(backend)
+            .with_client_options(options)
             .with_http_client(http)
             // The name in the phone's Linked devices list is the OS name we register with; the
             // platform type only picks the icon (UNKNOWN: a generic one rather than a browser's).
@@ -837,62 +859,7 @@ impl WhatsAppNetwork {
             }
             Event::Messages(batch) => {
                 for message in batch.iter() {
-                    // Someone added the user to a group and shared its recent messages: they come
-                    // as a file to fetch, read and add to the group (in the background).
-                    use whatsapp_rust::prelude::MessageExt as _;
-                    if let Some(bundle) = message
-                        .message
-                        .get_base_message()
-                        .message_history_bundle
-                        .as_option()
-                    {
-                        let (this, bundle) = (self.clone(), bundle.clone());
-                        let group = message.info.source.chat.to_non_ad();
-                        runtime::handle().spawn(async move {
-                            if let Err(e) = this.import_shared_history(&group, &bundle).await {
-                                warn!("cannot read the messages shared with a WhatsApp group: {e}");
-                            }
-                        });
-                        continue;
-                    }
-                    // Status updates and channel posts aren't chat messages (see `status`,
-                    // `channels`).
-                    let chat = &message.info.source.chat;
-                    if chat.is_status_broadcast() {
-                        self.on_status(&message.info, &message.message).await;
-                        continue;
-                    }
-                    if channels::is_channel(&chat.to_non_ad().to_string()) {
-                        self.on_channel_post(&message.info, &message.message).await;
-                        continue;
-                    }
-                    let content = incoming(&message.message);
-                    let media = match &content {
-                        Incoming::New(body) => media_reference(&message.message, body),
-                        _ => None,
-                    };
-                    let quote = quote(&message.message);
-                    let forwarded = message_info::forwarding_score(&message.message);
-                    let mentions_me = self.mentions_me(&message.message);
-                    // Disappearing messages carry their timer.
-                    let expiration = {
-                        use whatsapp_rust::prelude::MessageExt as _;
-                        message.message.get_ephemeral_expiration()
-                    };
-                    if let Err(e) = self
-                        .ingest(
-                            &message.info,
-                            content,
-                            media,
-                            quote,
-                            forwarded,
-                            mentions_me,
-                            expiration,
-                        )
-                        .await
-                    {
-                        warn!("cannot store a WhatsApp message: {e}");
-                    }
+                    self.on_message(&message.info, &message.message).await;
                 }
             }
             Event::UndecryptableMessage(failed) => {
@@ -1042,7 +1009,38 @@ impl WhatsAppNetwork {
                             update.state,
                             whatsapp_rust::wacore::types::presence::ChatActivity::Idle
                         ),
+                        recording: matches!(
+                            update.state,
+                            whatsapp_rust::wacore::types::presence::ChatActivity::RecordingAudio
+                        ),
                     });
+                }
+            }
+            // Online, or when last seen, of someone whose presence we follow (an open chat).
+            Event::Presence(update) if !update.from.is_group() => {
+                debug!(
+                    lid = update.from.is_lid(),
+                    available = matches!(
+                        update.status,
+                        whatsapp_rust::wacore::types::presence::PresenceStatus::Available
+                    ),
+                    last_seen = update.last_seen.is_some(),
+                    "a WhatsApp contact's presence"
+                );
+                if let Ok(chat) = self.identity(&update.from.to_non_ad(), None).await {
+                    let online = matches!(
+                        update.status,
+                        whatsapp_rust::wacore::types::presence::PresenceStatus::Available
+                    );
+                    let presence = estuary_base::api::types::PersonPresence {
+                        online,
+                        last_seen_ms: update
+                            .last_seen
+                            .filter(|_| !online)
+                            .map(|t| t.as_millis()),
+                    };
+                    locked(&self.presence).insert(chat.clone(), presence);
+                    let _ = self.presence_changes.send((chat, presence));
                 }
             }
             Event::MuteUpdate(update) => {
@@ -1104,6 +1102,15 @@ impl WhatsAppNetwork {
                 Ok(chat) => self.store.touch(&chat),
                 Err(e) => warn!("cannot place a chat of a WhatsApp list: {e}"),
             },
+            // Done on the phone: starring, deleting for me, clearing or deleting a chat.
+            Event::StarUpdate(update) => self.on_star_update(update).await,
+            Event::DeleteMessageForMeUpdate(update) => self.on_delete_for_me_update(update).await,
+            Event::ClearChatUpdate(update) => self.on_clear_chat_update(update).await,
+            Event::DeleteChatUpdate(update) => self.on_delete_chat_update(update).await,
+            Event::FullHistorySyncOnDemandResponse(answer) => self.on_full_history_answer(answer),
+            Event::ScheduledMessageRevealed(revealed) => self.on_scheduled_revealed(revealed).await,
+            Event::ScheduledMessagePosted(posted) => self.on_scheduled_posted(posted).await,
+            Event::ChatThemeUpdate(update) => self.record_theme_change(update).await,
             Event::PinUpdate(update) => {
                 let pinned = update.action.pinned.unwrap_or(false);
                 self.apply_chat_flags(&update.jid, Some(pinned), None).await;
@@ -1162,6 +1169,77 @@ impl WhatsAppNetwork {
                 .await;
             }
             _ => {}
+        }
+    }
+
+    /// One message that arrived (or a scheduled one, revealed): stored, or handed to what it is
+    /// for (status updates, channel posts, shared group history).
+    async fn on_message(self: &Arc<Self>, info: &MessageInfo, message: &wa::Message) {
+        // Someone added the user to a group and shared its recent messages: they come
+        // as a file to fetch, read and add to the group (in the background).
+        use whatsapp_rust::prelude::MessageExt as _;
+        if let Some(bundle) = message.get_base_message().message_history_bundle.as_option() {
+            let (this, bundle) = (self.clone(), bundle.clone());
+            let group = info.source.chat.to_non_ad();
+            runtime::handle().spawn(async move {
+                if let Err(e) = this.import_shared_history(&group, &bundle).await {
+                    warn!("cannot read the messages shared with a WhatsApp group: {e}");
+                }
+            });
+            return;
+        }
+        // A scheduled message, sealed until its time: kept out of sight until then.
+        if self.keep_if_sealed(info, message).await {
+            return;
+        }
+        // Status updates and channel posts aren't chat messages (see `status`,
+        // `channels`).
+        let chat = &info.source.chat;
+        if chat.is_status_broadcast() {
+            self.on_status(info, message).await;
+            return;
+        }
+        if channels::is_channel(&chat.to_non_ad().to_string()) {
+            self.on_channel_post(info, message).await;
+            return;
+        }
+        let content = incoming(message);
+        // What it was, when Estuary shows nothing for it (its kind's field numbers, no content).
+        match &content {
+            Incoming::Ignore => debug!(
+                fields = ?convert::field_numbers(message.get_base_message()),
+                "a WhatsApp message with nothing to show"
+            ),
+            Incoming::New(StoredBody::Unsupported { kind }) => {
+                debug!(kind = %kind, "a WhatsApp message Estuary can't show");
+            }
+            _ => {}
+        }
+        let media = match &content {
+            Incoming::New(body) => media_reference(message, body),
+            _ => None,
+        };
+        let quote = quote(message);
+        let forwarded = message_info::forwarding_score(message);
+        let mentions_me = self.mentions_me(message);
+        // Disappearing messages carry their timer.
+        let expiration = {
+            use whatsapp_rust::prelude::MessageExt as _;
+            message.get_ephemeral_expiration()
+        };
+        if let Err(e) = self
+            .ingest(
+                info,
+                content,
+                media,
+                quote,
+                forwarded,
+                mentions_me,
+                expiration,
+            )
+            .await
+        {
+            warn!("cannot store a WhatsApp message: {e}");
         }
     }
 
@@ -1343,7 +1421,10 @@ impl WhatsAppNetwork {
                 let notify = (!source.is_from_me
                     && !matches!(
                         body,
-                        StoredBody::Pending | StoredBody::Revoked | StoredBody::Unsupported { .. }
+                        StoredBody::Pending
+                            | StoredBody::Revoked
+                            | StoredBody::Unsupported { .. }
+                            | StoredBody::Scheduled { .. }
                     ))
                 .then(|| (sender.clone(), push_name.clone(), body.clone()));
                 self.store
@@ -1859,6 +1940,7 @@ impl WhatsAppNetwork {
             if this.due(META_GROUPS_SYNCED_MS).await && this.sync_groups().await {
                 this.ran(META_GROUPS_SYNCED_MS).await;
             }
+            this.split_merged_people().await;
             this.learn_phone_numbers().await;
             this.sync_mutes_once().await;
             this.repair_names_once().await;
@@ -2046,6 +2128,68 @@ impl WhatsAppNetwork {
             Ok(0) => {}
             Ok(n) => info!(people = n, "linked WhatsApp LIDs to phone numbers"),
             Err(e) => warn!("cannot link WhatsApp identities: {e}"),
+        }
+    }
+
+    /// Splits people merged into one (an identity with several LIDs, which 0.8.0 made on group
+    /// calls: see `messages::would_join_two_people`). whatsapp-rust's own LID↔phone-number
+    /// mapping, learned from WhatsApp's servers, says whose each number is; one it can't place
+    /// stays with whoever keeps the id. Then WhatsApp's contact names are synced again, as the
+    /// merge kept only one person's.
+    async fn split_merged_people(&self) {
+        let (Some(client), Ok(merged)) = (self.client_opt(), self.store.merged_people().await) else {
+            return;
+        };
+        let mut split = 0;
+        for (id, forms) in merged {
+            let mut people: Vec<Vec<String>> = forms
+                .iter()
+                .filter(|form| messages::is_lid_wire(form))
+                .map(|lid| vec![lid.clone()])
+                .collect();
+            let mut unplaced = Vec::new();
+            for number in forms.iter().filter(|form| !messages::is_lid_wire(form)) {
+                let mut owner = None;
+                if let Ok(jid) = number.parse::<Jid>()
+                    && let Ok(Some(entry)) = client.get_lid_pn_entry(&jid).await
+                {
+                    owner = Some(Jid::lid(&*entry.lid).to_string());
+                }
+                if owner.is_none() {
+                    for person in &people {
+                        if let Ok(lid) = person[0].parse::<Jid>()
+                            && let Ok(Some(entry)) = client.get_lid_pn_entry(&lid).await
+                            && Jid::pn(&*entry.phone_number).to_string() == *number
+                        {
+                            owner = Some(person[0].clone());
+                            break;
+                        }
+                    }
+                }
+                match owner.and_then(|owner| people.iter_mut().find(|person| person[0] == owner)) {
+                    Some(person) => person.push(number.clone()),
+                    None => unplaced.push(number.clone()),
+                }
+            }
+            if !unplaced.is_empty() {
+                match people.iter_mut().find(|person| person.contains(&id)) {
+                    Some(person) => person.extend(unplaced),
+                    None => people.push(unplaced),
+                }
+            }
+            match self.store.split_identity(id, people).await {
+                Ok(n) => split += n,
+                Err(e) => warn!("cannot split WhatsApp people merged into one: {e}"),
+            }
+        }
+        if split > 0 {
+            info!(people = split, "split WhatsApp people that a group call had merged");
+            client
+                .process_sync_task(whatsapp_rust::sync_task::MajorSyncTask::AppStateSync {
+                    name: whatsapp_rust::wacore::appstate::patch_decode::WAPatchName::CriticalUnblockLow,
+                    full_sync: true,
+                })
+                .await;
         }
     }
 
@@ -3296,14 +3440,36 @@ impl WhatsAppNetwork {
 
     /// Pins (for a week, WhatsApp's default) or unpins a message for everyone.
     pub(crate) async fn pin(&self, chat: &str, id: &str, pinned: bool) -> Result<(), CoreError> {
+        let duration = pinned.then_some(whatsapp_rust::send::PinDuration::Days7);
+        self.pin_message(chat, id, duration).await
+    }
+
+    /// Pins a message for everyone for `seconds` (a day, a week or 30 days; other lengths the
+    /// nearest of those), or (`None`) until it is unpinned.
+    pub(crate) async fn pin_for(&self, chat: &str, id: &str, seconds: Option<u64>) -> Result<(), CoreError> {
+        use whatsapp_rust::send::PinDuration;
+        let duration = match seconds {
+            None => PinDuration::Always,
+            Some(s) if s <= 2 * 86_400 => PinDuration::Hours24,
+            Some(s) if s <= 14 * 86_400 => PinDuration::Days7,
+            Some(_) => PinDuration::Days30,
+        };
+        self.pin_message(chat, id, Some(duration)).await
+    }
+
+    /// Pins a message for `duration`, or unpins it (`None`).
+    async fn pin_message(
+        &self,
+        chat: &str,
+        id: &str,
+        duration: Option<whatsapp_rust::send::PinDuration>,
+    ) -> Result<(), CoreError> {
+        let pinned = duration.is_some();
         let (to, key) = self.message_key(chat, id).await?;
         let client = self.client()?;
-        let result = if pinned {
-            client
-                .pin_message_raw(to, key, whatsapp_rust::send::PinDuration::Days7)
-                .await
-        } else {
-            client.unpin_message_raw(to, key).await
+        let result = match duration {
+            Some(duration) => client.pin_message_raw(to, key, duration).await,
+            None => client.unpin_message_raw(to, key).await,
         };
         result.map_err(|e| CoreError::network(format!("cannot change the pins: {e}")))?;
         self.store
@@ -3624,14 +3790,24 @@ impl WhatsAppNetwork {
             .map(drop)
     }
 
-    /// Tells everyone in `chat` that our message `id` is deleted.
+    /// Tells everyone in `chat` that message `id` is deleted: ours, or (a group admin)
+    /// someone else's.
     pub(crate) async fn revoke_on_wire(&self, chat: &str, id: &str) -> Result<(), CoreError> {
         let client = self.client()?;
         let to: Jid = chat
             .parse()
             .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let kind = match self.store.quoted(chat, id).await? {
+            Some(quoted) if !quoted.from_me && to.is_group() => {
+                let original_sender = quoted.wire_sender.parse().map_err(|e| {
+                    CoreError::invalid_argument(format!("bad sender of that message: {e}"))
+                })?;
+                whatsapp_rust::send::RevokeType::Admin { original_sender }
+            }
+            _ => whatsapp_rust::send::RevokeType::Sender,
+        };
         client
-            .revoke_message_raw(to, id, whatsapp_rust::send::RevokeType::Sender)
+            .revoke_message_raw(to, id, kind)
             .await
             .map(drop)
             .map_err(|e| CoreError::network(format!("cannot delete the message: {e}")))
@@ -3639,7 +3815,18 @@ impl WhatsAppNetwork {
 
     /// Tells the chat we are typing (or stopped).
     pub(crate) async fn send_typing(&self, chat: &str, typing: bool) -> Result<(), CoreError> {
-        if typing && !self.sends_typing().await {
+        self.send_activity(chat, typing, false).await
+    }
+
+    /// Tells the chat we are recording a voice message (or stopped).
+    pub(crate) async fn send_recording(&self, chat: &str, recording: bool) -> Result<(), CoreError> {
+        self.send_activity(chat, recording, true).await
+    }
+
+    /// Typing or recording (`recording`) when `active`, else stopped. Like WhatsApp, not at all
+    /// when the user turned typing notifications off (the stop still goes out).
+    async fn send_activity(&self, chat: &str, active: bool, recording: bool) -> Result<(), CoreError> {
+        if active && !self.sends_typing().await {
             return Ok(());
         }
         let client = self.client()?;
@@ -3647,12 +3834,25 @@ impl WhatsAppNetwork {
             .parse()
             .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
         let chatstate = client.chatstate();
-        let result = if typing {
-            chatstate.send_composing(&to).await
-        } else {
-            chatstate.send_paused(&to).await
+        let result = match (active, recording) {
+            (true, true) => chatstate.send_recording(&to).await,
+            (true, false) => chatstate.send_composing(&to).await,
+            (false, _) => chatstate.send_paused(&to).await,
         };
         result.map_err(|e| CoreError::network(format!("cannot send typing: {e}")))
+    }
+
+    /// The latest presence heard of the person of direct chat `chat`, and its changes.
+    pub(crate) fn presence_of(
+        &self,
+        chat: &str,
+    ) -> (
+        Option<estuary_base::api::types::PersonPresence>,
+        tokio::sync::broadcast::Receiver<(String, estuary_base::api::types::PersonPresence)>,
+    ) {
+        // Subscribed first, so nothing falls between the two.
+        let changes = self.presence_changes.subscribe();
+        (locked(&self.presence).get(chat).copied(), changes)
     }
 
     /// A chat screen opened: show as online (only then do contacts send typing updates) and
@@ -3676,8 +3876,12 @@ impl WhatsAppNetwork {
                 if let Err(e) = client.groups().routing_info(&jid).await {
                     warn!("cannot load a WhatsApp group's members: {e}");
                 }
-            } else if let Err(e) = client.presence().subscribe(jid).await {
-                warn!("cannot follow WhatsApp presence: {e}");
+            } else {
+                let lid = jid.is_lid();
+                match client.presence().subscribe(jid).await {
+                    Ok(()) => debug!(lid, "following a WhatsApp contact's presence"),
+                    Err(e) => warn!("cannot follow WhatsApp presence: {e}"),
+                }
             }
         });
     }
@@ -3933,49 +4137,57 @@ impl Network for WhatsAppNetwork {
             .ok_or_else(|| CoreError::not_found("that preview"));
         }
         let client = self.client()?;
-        let downloaded = if let Some(m) = base.image_message.as_option() {
-            client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
+        let media: &dyn whatsapp_rust::download::Downloadable =
+            if let Some(m) = base.image_message.as_option() {
+                m
+            } else if let Some(m) = base.video_message.as_option().or(base.ptv_message.as_option()) {
+                m
+            } else if let Some(m) = base.audio_message.as_option() {
+                m
+            } else if let Some(m) = base.sticker_pack_message.as_option() {
+                m
+            } else if let Some(m) = base.document_message.as_option() {
+                m
+            } else if let Some(m) = base.sticker_message.as_option() {
+                m
+            } else {
+                return Err(CoreError::not_found("a file in that message"));
+            };
+        let own_chat = chat != status::STATUS_CHAT;
+        // Uploaded again by its sender's phone before (it had expired): from there.
+        if own_chat
+            && let Ok(Some(bytes)) = self
+                .download_reuploaded(&client, chat, id, media, false)
                 .await
-        } else if let Some(m) = base
-            .video_message
-            .as_option()
-            .or(base.ptv_message.as_option())
         {
-            client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
-                .await
-        } else if let Some(m) = base.audio_message.as_option() {
-            client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
-                .await
-        } else if let Some(m) = base.sticker_pack_message.as_option() {
-            client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
-                .await
-        } else if let Some(m) = base.document_message.as_option() {
-            client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
-                .await
-        } else if let Some(m) = base.sticker_message.as_option() {
-            let file = client
-                .download(m, whatsapp_rust::download::DownloadLimits::default())
-                .await;
-            // An animated (Lottie) sticker whose animation is gone: its still picture.
-            if file.is_err()
-                && let Some(still) = convert::lottie_still(m)
-            {
-                return Ok(still.to_vec());
-            }
-            file
-        } else {
-            return Err(CoreError::not_found("a file in that message"));
+            return Ok(bytes);
+        }
+        let error = match client
+            .download(media, whatsapp_rust::download::DownloadLimits::default())
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => e,
         };
-        downloaded.map_err(|e| {
-            CoreError::network(format!(
-                "cannot download the file (it may have expired): {e}"
-            ))
-        })
+        // An animated (Lottie) sticker whose animation is gone: its still picture.
+        if let Some(still) = base.sticker_message.as_option().and_then(convert::lottie_still) {
+            return Ok(still.to_vec());
+        }
+        // Expired on WhatsApp's servers: the sender's phone may still have it and upload it
+        // again (not status updates: they last a day).
+        if own_chat {
+            match self
+                .download_reuploaded(&client, chat, id, media, true)
+                .await
+            {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => {}
+                Err(e) => warn!("cannot get an expired WhatsApp file again: {e}"),
+            }
+        }
+        Err(CoreError::network(format!(
+            "cannot download the file (it may have expired): {error}"
+        )))
     }
 
     async fn load_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
@@ -4094,6 +4306,38 @@ impl Network for WhatsAppNetwork {
         self.delete_for_me_impl(chat_id, event_id).await
     }
 
+    /// WhatsApp groups that allow it: reports a message to the group's admins (not to
+    /// WhatsApp). Whole chats are reported from the phone.
+    async fn report(
+        &self,
+        chat_id: &str,
+        event_id: Option<String>,
+        _reason: String,
+    ) -> Result<(), CoreError> {
+        let jid: Jid = chat_id
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let Some(id) = event_id.filter(|_| jid.is_group()) else {
+            return Err(CoreError::unsupported(
+                "only messages in groups can be reported here, to the group's admins",
+            ));
+        };
+        self.client()?
+            .groups()
+            .report_messages_to_admins(jid, &[id])
+            .await
+            .map(drop)
+            .map_err(|e| CoreError::network(format!("cannot report it to the admins: {e}")))
+    }
+
+    fn star_changes(&self) -> BoxStream<'static, estuary_base::networks::StarChange> {
+        estuary_base::util::broadcast_stream(self.star_changes.subscribe())
+    }
+
+    async fn clear_chat(&self, chat_id: &str, delete_chat: bool) -> Result<(), CoreError> {
+        self.clear_chat_impl(chat_id, delete_chat).await
+    }
+
     async fn media_sources(&self) -> Vec<(String, String)> {
         let ids = self.store.media_ids().await.unwrap_or_default();
         let mut sources = Vec::with_capacity(ids.len() * 2);
@@ -4134,6 +4378,9 @@ impl Network for WhatsAppNetwork {
     }
 
     async fn set_muted(&self, chat_id: &str, muted: bool) -> Result<(), CoreError> {
+        if muted && !channels::is_channel(chat_id) {
+            return self.mute_until(chat_id, None).await;
+        }
         if channels::is_channel(chat_id) {
             return self.mute_channel(chat_id, muted).await;
         }

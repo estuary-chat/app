@@ -24,7 +24,8 @@ use super::{
 };
 use estuary_base::{
     api::types::{
-        EventContent, MessageBody, ReactionGroup, Reactor, ReadReceipt, ReplyPreview, SendState,
+        EventContent, MessageBody, PersonPresence, ReactionGroup, Reactor, ReadReceipt,
+        ReplyPreview, SendState, TypingActivity,
         StateChange,
         TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
     },
@@ -46,6 +47,8 @@ pub(crate) struct WhatsAppTimeline {
     window: Arc<Mutex<Window>>,
     /// Bumped when the window grows, so subscribers rebuild.
     reload: watch::Sender<u64>,
+    /// Groups: the user is an admin, so they may delete others' messages for everyone.
+    admin: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The oldest message shown, `(timestamp, rowid)`, or `None` before anything is loaded.
@@ -105,7 +108,7 @@ impl WhatsAppTimeline {
             .parse::<Jid>()
             .map(|jid| whatsapp_rust::wacore_binary::JidExt::is_group(&jid))
             .unwrap_or(false);
-        Ok(Arc::new(Self {
+        let timeline = Arc::new(Self {
             network,
             store,
             chat: chat.to_owned(),
@@ -113,7 +116,28 @@ impl WhatsAppTimeline {
             is_channel: super::channels::is_channel(chat),
             window: Arc::default(),
             reload: watch::channel(0).0,
-        }))
+            admin: Arc::default(),
+        });
+        // Whether the user is one of the group's admins (from its details, usually known
+        // already): then their menu offers to delete anyone's message.
+        if is_group && !timeline.is_channel {
+            let weak = Arc::downgrade(&timeline);
+            runtime::handle().spawn(async move {
+                let Some(timeline) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(network) = timeline.network() else {
+                    return;
+                };
+                if network.is_group_admin(&timeline.chat).await {
+                    timeline
+                        .admin
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    timeline.reload.send_modify(|n| *n = n.wrapping_add(1));
+                }
+            });
+        }
+        Ok(timeline)
     }
 
     fn network(&self) -> Result<Arc<WhatsAppNetwork>, CoreError> {
@@ -152,6 +176,7 @@ impl NetworkTimeline for WhatsAppTimeline {
             self.window.clone(),
             self.is_group,
         );
+        let admin = self.admin.clone();
         let mut reload = self.reload.subscribe();
         let is_channel = self.is_channel;
         // An open channel: its newest posts are fetched and its counts kept live.
@@ -233,6 +258,9 @@ impl NetworkTimeline for WhatsAppTimeline {
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
                         mark_own_answers(&mut new_items, own.as_deref());
+                        if admin.load(std::sync::atomic::Ordering::Relaxed) {
+                            allow_admin_delete(&mut new_items);
+                        }
                         mark_mentions_you(&mut new_items, &rows, &own_users);
                         if is_channel {
                             let ids = rows.iter().map(|r| r.id.clone()).collect();
@@ -376,6 +404,10 @@ impl NetworkTimeline for WhatsAppTimeline {
         }
     }
 
+    async fn pin_for(&self, event_id: &str, seconds: Option<u64>) -> Result<(), CoreError> {
+        self.network()?.pin_for(&self.chat, event_id, seconds).await
+    }
+
     async fn pin(&self, event_id: &str, pinned: bool) -> Result<(), CoreError> {
         self.network()?.pin(&self.chat, event_id, pinned).await
     }
@@ -512,7 +544,22 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.send_typing(&self.chat, typing).await
     }
 
+    async fn set_recording(&self, recording: bool) -> Result<(), CoreError> {
+        self.network()?.send_recording(&self.chat, recording).await
+    }
+
     fn typing(&self) -> BoxStream<'static, Vec<String>> {
+        self.typing_activity()
+            .map(|activity| {
+                let mut names = activity.typing;
+                names.extend(activity.recording);
+                names.sort();
+                names
+            })
+            .boxed()
+    }
+
+    fn typing_activity(&self) -> BoxStream<'static, TypingActivity> {
         /// WhatsApp repeats "typing" while it lasts; without an update it has stopped.
         const EXPIRY: std::time::Duration = std::time::Duration::from_secs(25);
         let Ok(network) = self.network() else {
@@ -529,43 +576,76 @@ impl NetworkTimeline for WhatsAppTimeline {
                 }
             }
         }
+        // By sender: their name, whether they record, and since when.
+        type Active = HashMap<String, (String, bool, std::time::Instant)>;
         let state = (
             rx,
             Open(self.network.clone()),
             self.chat.clone(),
-            HashMap::<String, (String, std::time::Instant)>::new(),
-            Vec::<String>::new(),
+            Active::new(),
+            TypingActivity::default(),
         );
         futures_util::stream::unfold(
             state,
-            |(mut rx, open, chat, mut typers, mut last)| async move {
+            |(mut rx, open, chat, mut active, mut last)| async move {
                 loop {
                     match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await {
                         Ok(Ok(update)) if update.chat == chat => {
                             if update.composing {
-                                typers.insert(
+                                active.insert(
                                     update.sender,
-                                    (update.name, std::time::Instant::now()),
+                                    (update.name, update.recording, std::time::Instant::now()),
                                 );
                             } else {
-                                typers.remove(&update.sender);
+                                active.remove(&update.sender);
                             }
                         }
                         Ok(Ok(_) | Err(RecvError::Lagged(_))) | Err(_) => {}
                         Ok(Err(RecvError::Closed)) => return None,
                     }
-                    typers.retain(|_, (_, since)| since.elapsed() < EXPIRY);
-                    let mut names: Vec<String> =
-                        typers.values().map(|(name, _)| name.clone()).collect();
-                    names.sort();
-                    if names != last {
-                        last = names.clone();
-                        return Some((names, (rx, open, chat, typers, last)));
+                    active.retain(|_, (_, _, since)| since.elapsed() < EXPIRY);
+                    let mut now = TypingActivity::default();
+                    for (name, recording, _) in active.values() {
+                        if *recording {
+                            now.recording.push(name.clone());
+                        } else {
+                            now.typing.push(name.clone());
+                        }
+                    }
+                    now.typing.sort();
+                    now.recording.sort();
+                    if now != last {
+                        last = now.clone();
+                        return Some((now, (rx, open, chat, active, last)));
                     }
                 }
             },
         )
         .boxed()
+    }
+
+    fn presence(&self) -> BoxStream<'static, PersonPresence> {
+        if self.is_group || self.is_channel {
+            return futures_util::stream::empty().boxed();
+        }
+        let Ok(network) = self.network() else {
+            return futures_util::stream::empty().boxed();
+        };
+        let (now, rx) = network.presence_of(&self.chat);
+        let chat = self.chat.clone();
+        let changes = futures_util::stream::unfold(rx, move |mut rx| {
+            let chat = chat.clone();
+            async move {
+                loop {
+                    match rx.recv().await {
+                        Ok((of, presence)) if of == chat => return Some((presence, rx)),
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => return None,
+                    }
+                }
+            }
+        });
+        futures_util::stream::iter(now).chain(changes).boxed()
     }
 }
 
@@ -760,6 +840,29 @@ fn creator_may_add(mut body: MessageBody, own: bool) -> MessageBody {
 }
 
 /// Marks the user's own answer to each event in `items`.
+/// A group admin may delete others' messages for everyone too (not those already deleted, nor
+/// placeholders and notices).
+fn allow_admin_delete(items: &mut [TimelineItem]) {
+    for item in items {
+        let TimelineItemContent::Event { event } = &mut item.content else {
+            continue;
+        };
+        let deletable = matches!(
+            &event.content,
+            EventContent::Message { body } if !matches!(
+                body,
+                MessageBody::Redacted
+                    | MessageBody::UnableToDecrypt
+                    | MessageBody::Unsupported { .. }
+                    | MessageBody::Scheduled { .. }
+            )
+        );
+        if !event.is_own && deletable && event.event_id.is_some() {
+            event.can_delete = true;
+        }
+    }
+}
+
 fn mark_own_answers(items: &mut [TimelineItem], own: Option<&str>) {
     let Some(own) = own else {
         return;
@@ -842,10 +945,12 @@ fn event(
     names: &MentionNames,
 ) -> TimelineEvent {
     let sent = matches!(row.status, Status::Sent | Status::Delivered | Status::Read);
-    // Group events and calls are shown, but there is nothing to delete.
+    // Group events and calls are shown, but there is nothing to delete; nor to answer in a
+    // scheduled message's placeholder.
     let shown = !matches!(
         row.body,
         StoredBody::Pending
+            | StoredBody::Scheduled { .. }
             | StoredBody::Revoked
             | StoredBody::Group { .. }
             | StoredBody::Call { .. }

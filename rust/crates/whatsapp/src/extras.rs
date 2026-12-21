@@ -187,7 +187,7 @@ impl WhatsAppNetwork {
     }
 
     /// The message's chat, sender (in groups) and whether it is the user's.
-    async fn key_parts(&self, chat: &str, id: &str) -> Result<(Jid, Option<Jid>, bool), CoreError> {
+    pub(crate) async fn key_parts(&self, chat: &str, id: &str) -> Result<(Jid, Option<Jid>, bool), CoreError> {
         // (A group message from someone else names its sender; ours and direct chats' don't.)
         let quoted = self
             .store
@@ -257,10 +257,22 @@ impl WhatsAppNetwork {
             .as_ref()
             .and_then(|info| info.username.as_ref())
             .map(ToString::to_string);
+        let is_business = info.as_ref().is_some_and(|info| info.is_business);
         let about = info
             .and_then(|info| info.status)
             .filter(|s| !s.trim().is_empty());
         let is_blocked = client.blocking().is_blocked(&jid).await.unwrap_or(false);
+        let business = if is_business {
+            match client.get_business_profile(&jid).await {
+                Ok(profile) => profile.map(business_info),
+                Err(e) => {
+                    tracing::warn!("cannot read a WhatsApp business profile: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // Their role in a group, if it was opened from one. The member list and the timeline
         // may name them by different forms (phone number, LID).
         let forms = self.store.forms_of(user_id).await.unwrap_or_default();
@@ -281,7 +293,118 @@ impl WhatsAppNetwork {
             role,
             level: None,
             is_blocked,
+            business,
+            is_contact: self.store.is_saved_contact(user_id).await.unwrap_or(false),
         })
+    }
+
+    /// The 60-digit security code of the user's chat with `user_id`, to compare with theirs
+    /// (WhatsApp's "Verify security code"): grouped in fives, as the phone shows it. The phone
+    /// number form when their number is known (what WhatsApp's apps show for contacts), else
+    /// the LID form.
+    pub async fn security_code_impl(&self, user_id: &str) -> Result<String, CoreError> {
+        use whatsapp_rust::SecurityCodeVersion;
+        let (jid, version) = match self.store.phone_of(user_id).await? {
+            Some(digits) => (format!("{digits}@s.whatsapp.net"), SecurityCodeVersion::V3),
+            None => (user_id.to_owned(), SecurityCodeVersion::V4),
+        };
+        let jid: Jid = jid
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp id: {e}")))?;
+        let code = self
+            .client()?
+            .signal()
+            .security_code(&jid, version)
+            .await
+            .map_err(failed("cannot work out the security code"))?;
+        let digits: Vec<char> = code.chars().collect();
+        Ok(digits
+            .chunks(5)
+            .map(|five| five.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
+    /// Joins the group that message `id` of `chat` invites to (WhatsApp's invite card) and
+    /// returns it.
+    pub async fn accept_invite_impl(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<estuary_base::api::types::ChatSummary, CoreError> {
+        use super::messages::StoredBody;
+        use whatsapp_rust::wacore::iq::groups::JoinGroupResult;
+        let quoted = self
+            .store
+            .quoted(chat, id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("that message"))?;
+        let StoredBody::GroupInvite {
+            group,
+            name,
+            code,
+            expiration,
+            ..
+        } = quoted.body
+        else {
+            return Err(CoreError::invalid_argument("that message isn't a group invite"));
+        };
+        if quoted.from_me {
+            return Err(CoreError::invalid_argument("that's an invite you sent"));
+        }
+        // Already in it: just the group.
+        if let Some(row) = self.store.chat(&group).await? {
+            return Ok(super::chat_summary(self.handle.id(), row));
+        }
+        let parse = |jid: &str| {
+            jid.parse::<Jid>()
+                .map_err(|e| CoreError::invalid_argument(format!("bad id in the invite: {e}")))
+        };
+        let (group_jid, admin) = (parse(&group)?, parse(&quoted.wire_sender)?);
+        let joined = self
+            .client()?
+            .groups()
+            .join_with_invite_v4(group_jid, &code, expiration, admin)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot join the group: {e}")))?;
+        let jid = match joined {
+            JoinGroupResult::Joined(jid) => jid.to_non_ad().to_string(),
+            JoinGroupResult::PendingApproval(_) => {
+                return Err(CoreError::not_found(
+                    "asked to join: an admin of the group has to approve you",
+                ));
+            }
+        };
+        self.joined_group(&jid, &name, None).await?;
+        let row = self
+            .store
+            .chat(&jid)
+            .await?
+            .ok_or_else(|| CoreError::storage("the joined group disappeared"))?;
+        Ok(super::chat_summary(self.handle.id(), row))
+    }
+
+    /// Saves `user_id` in the user's contacts as `name` (on the phone too), or renames them.
+    pub async fn save_contact_impl(&self, user_id: &str, name: &str) -> Result<(), CoreError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CoreError::invalid_argument("the name is empty"));
+        }
+        let digits = self.store.phone_of(user_id).await?.ok_or_else(|| {
+            CoreError::not_found("their phone number isn't known yet, so they can't be saved")
+        })?;
+        let jid: Jid = format!("{digits}@s.whatsapp.net")
+            .parse()
+            .map_err(|e| CoreError::invalid_argument(format!("not a WhatsApp number: {e}")))?;
+        let first = name.split_whitespace().next().map(ToOwned::to_owned);
+        self.client()?
+            .chat_actions()
+            .save_contact(&jid, Some(name.to_owned()), first, true)
+            .await
+            .map_err(failed("cannot save the contact"))?;
+        self.store
+            .set_contact(user_id, Some(name.to_owned()), None)
+            .await
     }
 
     /// The direct chat with a group member, by their phone number.
@@ -328,7 +451,19 @@ impl WhatsAppNetwork {
 
 /// whatsapp-rust's reference to a stored message: its chat, id, and sender (group messages of
 /// others).
-fn message_ref<'a>(
+/// What Estuary shows of a business profile; empty fields left out.
+fn business_info(profile: whatsapp_rust::wacore::iq::business::BusinessProfile) -> estuary_base::api::types::BusinessInfo {
+    let text = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    estuary_base::api::types::BusinessInfo {
+        category: profile.categories.first().and_then(|c| text(&c.name)),
+        description: text(&profile.description),
+        email: profile.email.as_deref().and_then(text),
+        website: profile.website.first().and_then(|w| text(w)),
+        address: profile.address.as_deref().and_then(text),
+    }
+}
+
+pub(crate) fn message_ref<'a>(
     chat: &'a Jid,
     id: &str,
     sender: Option<&'a Jid>,

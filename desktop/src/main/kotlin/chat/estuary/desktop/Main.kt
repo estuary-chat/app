@@ -38,8 +38,8 @@ import chat.estuary.resources.tray_hint_title
 import chat.estuary.resources.tray_open
 import chat.estuary.resources.tray_quit
 import chat.estuary.ui.EstuaryApp
-import org.maplibre.compose.desktop.ProvideMapPresentationHost
-import org.maplibre.compose.desktop.rememberAwtComposeMapPresentationHost
+import org.maplibre.compose.map.ProvideDesktopMapPresentationHost
+import org.maplibre.compose.map.rememberDesktopAwtMapPresentationHost
 import chat.estuary.privacy.PasscodeLockHost
 import chat.estuary.resources.tray_lock
 import androidx.compose.runtime.collectAsState
@@ -193,7 +193,7 @@ fun main(args: Array<String>) {
             app.platform.window = window
             TaskbarBadgeEffect(app, window, shown)
             // MapLibre's maps draw into this window's GPU surface.
-            ProvideMapPresentationHost(rememberAwtComposeMapPresentationHost(window)) {
+            ProvideDesktopMapPresentationHost(rememberDesktopAwtMapPresentationHost(window)) {
             CompositionLocalProvider(LocalApp provides app) {
                 EstuaryTheme {
                     WindowFrameColors()

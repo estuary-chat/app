@@ -13,7 +13,7 @@ networking and storage.
 
 ## Status
 
-Version 0.8.0 (version code 18), package `chat.estuary`. It runs on:
+Version 0.8.1 (version code 19), package `chat.estuary`. It runs on:
 
 - arm64 phones and tablets with Android 12 or later;
 - Windows 10 and 11, x64 and ARM64;
@@ -39,14 +39,16 @@ The rest is under [Known limitations](decisions.md#known-limitations).
 - **Messaging:** formatting as you type, photos, videos, files, voice messages (also as text,
   transcribed on the phone, at 1×, 1.5× or 2×), polls, reactions, replies, threads, mentions,
   edits, pins, stickers and WhatsApp sticker packs, custom emoji, locations with maps, contacts,
-  scheduled messages, and translating messages with what the phone has.
+  scheduled messages (on WhatsApp chats also kept and sent by WhatsApp), and translating messages
+  with what the phone has.
 - **Chats and groups:** chat info, members and roles, invite links, Matrix room permissions and
-  WhatsApp group settings.
+  WhatsApp group settings, admin tools (deleting others' messages, reports to admins), and clearing
+  or deleting WhatsApp chats along with the phone.
 - **WhatsApp Status and Channels** (off until you turn them on in Preferences): watch, react to
   and post status updates; follow channels by link, and read, react and vote in them.
 - **Calls:** Matrix calls that work with Element X and Element Call, and WhatsApp voice, video and
-  group calls in Estuary (on the computer too, with screen sharing), or handed to WhatsApp or the
-  phone app.
+  group calls in Estuary (on the computer too, with screen sharing), joined by call link too, or
+  handed to WhatsApp or the phone app.
 - **Notifications** with direct reply and bubbles. Matrix can use push (Firebase or UnifiedPush);
   WhatsApp keeps a connection open in the background.
 - **Privacy:** app lock, locked chats and screenshot blocking. Estuary sends nothing to its

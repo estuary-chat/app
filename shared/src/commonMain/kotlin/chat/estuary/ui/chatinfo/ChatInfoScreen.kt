@@ -1,5 +1,7 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.platform.epochMillis
+import chat.estuary.platform.localDayTimeText
 import chat.estuary.platform.rememberMediaPicker
 import chat.estuary.ui.channels.ChannelInfoScreen
 import chat.estuary.ui.channels.isWhatsAppChannel
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -232,7 +235,9 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                         InfoRow(
                             Icons.Default.Notifications,
                             stringResource(Res.string.ci_notifications),
-                            notificationLabel(details.notifications),
+                            details.mutedUntilMs?.let { until ->
+                                stringResource(Res.string.ci_muted_until, localDayTimeText(until))
+                            } ?: notificationLabel(details.notifications),
                         ) { choosing = Choice.Notifications }
                         // The chat as a floating bubble (Android conversation bubbles).
                         if (app.chatWindows.available) InfoRow(
@@ -381,6 +386,13 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
             }
             item {
                 Card(null) {
+                    // WhatsApp: clear or delete the chat, here and on the phone, once the user
+                    // turned that on (Preferences; off while Estuary is in testing).
+                    val syncDeletes = app.prefs.prefs.collectAsStateWithLifecycle().value.whatsAppSyncDeletes
+                    if (whatsApp && !details.isSpace && syncDeletes) {
+                        InfoRow(Icons.Default.Delete, stringResource(Res.string.ci_clear_chat), danger = true) { confirm = Confirm.Clear }
+                        InfoRow(Icons.Default.Delete, stringResource(Res.string.ci_delete_chat), danger = true) { confirm = Confirm.DeleteChat }
+                    }
                     val peer = details.peerId
                     if (peer != null) {
                         val blocked = details.peerBlocked == true
@@ -422,7 +434,33 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
         }
     }
     when (choosing) {
-        Choice.Notifications -> details?.let { d ->
+        // WhatsApp: muted for a while, as its own app offers.
+        Choice.Notifications -> if (chat.network == NetworkKind.WHATS_APP) details?.let { d ->
+            val hour = 3_600_000L
+            val lengths = listOf(8 * hour, 7 * 24 * hour)
+            ChoiceDialog(
+                title = stringResource(Res.string.ci_notifications),
+                options = listOf(
+                    notificationLabel(NotificationLevel.ALL),
+                    stringResource(Res.string.ci_mute_8h),
+                    stringResource(Res.string.ci_mute_week),
+                    stringResource(Res.string.ci_mute_always),
+                ),
+                selected = when {
+                    d.notifications == NotificationLevel.ALL -> 0
+                    d.mutedUntilMs == null -> 3
+                    else -> -1
+                },
+                onDismiss = { choosing = null },
+            ) { i ->
+                choosing = null
+                when (i) {
+                    0 -> viewModel.change(ChatChange.Notifications(NotificationLevel.ALL))
+                    3 -> viewModel.change(ChatChange.MuteUntil(null))
+                    else -> viewModel.change(ChatChange.MuteUntil(epochMillis() + lengths[i - 1]))
+                }
+            }
+        } else details?.let { d ->
             val levels = buildList {
                 add(NotificationLevel.ALL)
                 if (chat.network == NetworkKind.MATRIX) add(NotificationLevel.MENTIONS_AND_KEYWORDS)
@@ -459,6 +497,7 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
     }
     confirm?.let { what ->
         var reason by remember { mutableStateOf("") }
+        val clearedText = stringResource(Res.string.ci_cleared)
         SheetDialog(
             onDismissRequest = { confirm = null },
             title = { Text(stringResource(what.title)) },
@@ -480,6 +519,8 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                     confirm = null
                     when (what) {
                         Confirm.Leave -> viewModel.leave()
+                        Confirm.Clear -> viewModel.clearChat(false, clearedText)
+                        Confirm.DeleteChat -> viewModel.clearChat(true, clearedText)
                         Confirm.Block -> details?.peerId?.let { viewModel.block(it, true) }
                         Confirm.Report -> viewModel.report(reason, reportedText)
                         Confirm.Encrypt -> viewModel.change(ChatChange.EnableEncryption)
@@ -500,6 +541,8 @@ private enum class Confirm(val title: StringResource, val text: StringResource, 
     Report(Res.string.ci_report_title, Res.string.ci_report_text, Res.string.ci_report),
     Encrypt(Res.string.ci_encrypt_title, Res.string.ci_encrypt_text, Res.string.ci_encrypt),
     ResetLink(Res.string.ci_reset_link, Res.string.ci_reset_link_text, Res.string.ci_reset_link),
+    Clear(Res.string.ci_clear_title, Res.string.ci_clear_text, Res.string.ci_clear),
+    DeleteChat(Res.string.ci_delete_title, Res.string.ci_delete_text, Res.string.ci_delete),
 }
 
 @Composable
@@ -637,6 +680,28 @@ private fun WhatsAppSettings(details: ChatDetails, enabled: Boolean, viewModel: 
         }
         SwitchRow(stringResource(Res.string.ci_approval), stringResource(Res.string.ci_approval_hint), details.approvalRequired == true, enabled) {
             viewModel.change(ChatChange.ApprovalRequired(it))
+        }
+        details.onlyAdminsShareLink?.let { on ->
+            SwitchRow(stringResource(Res.string.ci_only_admins_link), stringResource(Res.string.ci_only_admins_link_hint), on, enabled) {
+                viewModel.change(ChatChange.OnlyAdminsShareLink(it))
+            }
+        }
+        if (!details.isSpace) {
+            details.historyForNewMembers?.let { on ->
+                SwitchRow(stringResource(Res.string.ci_history_new), stringResource(Res.string.ci_history_new_hint), on, enabled) {
+                    viewModel.change(ChatChange.HistoryForNewMembers(it))
+                }
+            }
+            details.restrictForwarded?.let { on ->
+                SwitchRow(stringResource(Res.string.ci_restrict_forwarded), stringResource(Res.string.ci_restrict_forwarded_hint), on, enabled) {
+                    viewModel.change(ChatChange.RestrictForwarded(it))
+                }
+            }
+            details.adminReports?.let { on ->
+                SwitchRow(stringResource(Res.string.ci_admin_reports), stringResource(Res.string.ci_admin_reports_hint), on, enabled) {
+                    viewModel.change(ChatChange.AdminReports(it))
+                }
+            }
         }
         if (!enabled) {
             Text(

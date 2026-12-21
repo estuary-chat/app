@@ -9,12 +9,7 @@ use std::{
 
 use estuary_base::{api::types::ChatList, error::CoreError};
 use tracing::warn;
-use whatsapp_rust::{
-    Jid,
-    prelude::{MessageField, wa},
-    wacore_binary::JidExt as _,
-    wacore::{appstate::schemas, types::labels::ChatLabel},
-};
+use whatsapp_rust::{Jid, wacore::types::labels::ChatLabel, wacore_binary::JidExt as _};
 
 use super::WhatsAppNetwork;
 
@@ -26,10 +21,6 @@ const LIST_COLORS: i32 = 20;
 
 fn failed<E: std::fmt::Display>(action: &'static str) -> impl Fn(E) -> CoreError {
     move |e| CoreError::network(format!("{action}: {e}"))
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
 }
 
 impl WhatsAppNetwork {
@@ -106,9 +97,14 @@ impl WhatsAppNetwork {
             .map_or(0, |o| o + 1);
         let color = i32::try_from(view.labels.len()).unwrap_or(0) % LIST_COLORS;
         let id = next_id.to_string();
-        let action = list_action(name, Some(color), Some(order));
+        let mut label = ChatLabel::custom(id.clone(), name);
+        label.color = Some(color);
+        label.order_index = Some(order);
         client
-            .send_app_state_action(&schemas::LABEL_EDIT, &[&id], &action)
+            .labels()
+            .guard()
+            .map_err(failed("cannot make the list"))?
+            .write_label(&label)
             .await
             .map_err(failed("cannot make the list"))?;
         Ok(id)
@@ -122,14 +118,20 @@ impl WhatsAppNetwork {
             .view()
             .await
             .map_err(failed("cannot read your lists"))?;
-        let label = view
+        let mut label = view
             .label(list_id)
             .filter(|l| l.is_custom())
+            .cloned()
             .ok_or_else(|| CoreError::not_found("that list"))?;
-        let action = list_action(name, label.color, label.order_index);
+        // The whole definition goes back, so what else the phone set on it stays.
+        label.name = name.to_owned();
         client
-            .send_app_state_action(&schemas::LABEL_EDIT, &[list_id], &action)
+            .labels()
+            .guard()
+            .map_err(failed("cannot rename the list"))?
+            .write_label(&label)
             .await
+            .map(drop)
             .map_err(failed("cannot rename the list"))
     }
 
@@ -161,17 +163,3 @@ impl WhatsAppNetwork {
     }
 }
 
-/// A custom list's `LabelEditAction`, whole (a change replaces the stored one).
-fn list_action(name: &str, color: Option<i32>, order: Option<i32>) -> wa::SyncActionValue {
-    use wa::sync_action_value::{LabelEditAction, label_edit_action::ListType};
-    let mut edit = LabelEditAction::default();
-    edit.name = Some(name.to_owned());
-    edit.color = color;
-    edit.order_index = order;
-    edit.deleted = Some(false);
-    edit.r#type = Some(ListType::CUSTOM);
-    let mut value = wa::SyncActionValue::default();
-    value.label_edit_action = MessageField::some(edit);
-    value.timestamp = Some(now_ms());
-    value
-}

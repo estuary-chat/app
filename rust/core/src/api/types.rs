@@ -12,6 +12,18 @@ pub trait TypingListener: Send + Sync {
     fn on_typing(&self, names: Vec<String>);
 }
 
+/// Told who else is typing or recording a voice message in a chat, whenever it changes.
+#[uniffi::export(foreign)]
+pub trait TypingActivityListener: Send + Sync {
+    fn on_typing_activity(&self, activity: TypingActivity);
+}
+
+/// Told whether the other person of a direct chat is online, or when they last were.
+#[uniffi::export(foreign)]
+pub trait PresenceListener: Send + Sync {
+    fn on_presence(&self, presence: PersonPresence);
+}
+
 /// Told that WhatsApp status updates came, went or were seen: fetch them again
 /// (`EstuaryCore::whatsapp_statuses`). Also told once on subscribing.
 #[uniffi::export(foreign)]

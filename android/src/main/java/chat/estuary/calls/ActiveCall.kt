@@ -284,6 +284,17 @@ object ActiveCall {
                 }
             }
 
+            override fun onPeerMuted(muted: Boolean) {
+                scope.launch {
+                    _state.update { it?.copy(peerMuted = muted) }
+                    refreshWhatsApp()
+                }
+            }
+
+            override fun onConnectionPoor(poor: Boolean) {
+                scope.launch { _state.update { it?.copy(poorConnection = poor) } }
+            }
+
             override fun onCameraRefused() {
                 scope.launch {
                     val state = _state.value
@@ -321,10 +332,11 @@ object ActiveCall {
         _state.update { it?.copy(cameraOn = camera) }
         refreshWhatsApp()
         val core = app.core.get()
-        val call = if (answer != null) {
-            core.whatsappAnswerCall(chat, answer, camera, listener)
-        } else {
-            core.whatsappStartCall(chat, camera, listener)
+        val link = callLinkOf(answer)
+        val call = when {
+            link != null -> core.whatsappJoinCallLink(chat.accountId, link, camera, listener)
+            answer != null -> core.whatsappAnswerCall(chat, answer, camera, listener)
+            else -> core.whatsappStartCall(chat, camera, listener)
         }
         if (_state.value?.chat != chat || _state.value?.phase is CallPhase.Ended) {
             call.hangUp()
@@ -386,7 +398,12 @@ object ActiveCall {
         val remoteOn = last > 0 && SystemClock.elapsedRealtime() - last < REMOTE_VIDEO_GONE_MS &&
             last > peerVideoOffMs + 1_000
         val tiles = buildList {
-            add(personTile(state.chat, state.name).copy(video = if (remoteOn) pictures.remote else null))
+            add(
+                personTile(state.chat, state.name).copy(
+                    video = if (remoteOn) pictures.remote else null,
+                    micOn = !state.peerMuted,
+                ),
+            )
             if (state.cameraOn) {
                 add(
                     CallTile(
@@ -442,7 +459,7 @@ object ActiveCall {
                         avatarUrl = person.personId,
                         isOwn = false,
                         speaking = false,
-                        micOn = true,
+                        micOn = !person.muted,
                         video = if (on) pictures.remoteOf(person.key) else null,
                         screen = on && person.screenSharing,
                         handRaised = person.handRaised,

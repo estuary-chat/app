@@ -281,6 +281,48 @@ pub(crate) enum Incoming {
 }
 
 /// Classifies a decrypted message.
+/// The field numbers set at the top of `message`, sorted: which kind of message it is (WhatsApp's
+/// protobuf numbers each kind), and nothing of what it says. For logging what Estuary can't show.
+pub(crate) fn field_numbers(message: &wa::Message) -> Vec<u32> {
+    use whatsapp_rust::protobuf::Message as _;
+    fn varint(bytes: &[u8]) -> Option<(u64, usize)> {
+        let mut value = 0u64;
+        for (i, byte) in bytes.iter().enumerate().take(10) {
+            value |= u64::from(byte & 0x7f) << (7 * i);
+            if byte & 0x80 == 0 {
+                return Some((value, i + 1));
+            }
+        }
+        None
+    }
+    let bytes = message.encode_to_vec();
+    let mut fields = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some((key, used)) = varint(&bytes[at..]) else {
+            break;
+        };
+        at += used;
+        fields.push(u32::try_from(key >> 3).unwrap_or(u32::MAX));
+        at += match key & 7 {
+            0 => match varint(&bytes[at..]) {
+                Some((_, used)) => used,
+                None => break,
+            },
+            1 => 8,
+            2 => match varint(&bytes[at..]) {
+                Some((len, used)) => used + usize::try_from(len).unwrap_or(usize::MAX),
+                None => break,
+            },
+            5 => 4,
+            _ => break,
+        };
+    }
+    fields.sort_unstable();
+    fields.dedup();
+    fields
+}
+
 pub(crate) fn incoming(message: &wa::Message) -> Incoming {
     let base = message.get_base_message();
     if let Some(protocol) = base.protocol_message.as_option() {
@@ -462,7 +504,9 @@ pub(crate) fn quote_text(body: &StoredBody) -> String {
             .map_or_else(|| "Contact".to_owned(), |n| format!("Contact: {n}")),
         StoredBody::ViewOnce { kind, .. } => super::view_once::label(*kind).to_owned(),
         StoredBody::StickerPack { name, .. } => format!("Sticker pack: {name}"),
+        StoredBody::GroupInvite { name, .. } => format!("Group invite: {name}"),
         StoredBody::Pending
+        | StoredBody::Scheduled { .. }
         | StoredBody::Revoked
         | StoredBody::Unsupported { .. }
         | StoredBody::Group { .. }
@@ -545,6 +589,19 @@ pub(crate) fn body(message: &wa::Message) -> Option<StoredBody> {
     }
     if base.sticker_message.is_set() {
         return media(StoredMedia::Sticker, None);
+    }
+    // An invitation to a group, as a card (not a link).
+    if let Some(m) = base.group_invite_message.as_option() {
+        let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(ToOwned::to_owned);
+        if let (Some(group), Some(code)) = (text(&m.group_jid), text(&m.invite_code)) {
+            return Some(StoredBody::GroupInvite {
+                group,
+                name: text(&m.group_name).unwrap_or_default(),
+                code,
+                expiration: m.invite_expiration.unwrap_or(0),
+                caption: text(&m.caption),
+            });
+        }
     }
     if let Some(m) = base.sticker_pack_message.as_option() {
         let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(ToOwned::to_owned);
@@ -998,6 +1055,19 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
         StoredBody::Unsupported { kind } => MessageBody::Unsupported {
             event_type: kind.clone(),
         },
+        StoredBody::Scheduled { at_ms } => MessageBody::Scheduled { at_ms: *at_ms },
+        StoredBody::GroupInvite {
+            group,
+            name,
+            expiration,
+            caption,
+            ..
+        } => MessageBody::GroupInvite {
+            group_id: group.clone(),
+            name: name.clone(),
+            caption: caption.clone(),
+            expires_ms: (*expiration > 0).then(|| expiration.saturating_mul(1000)),
+        },
         StoredBody::StickerPack {
             id: pack,
             name,
@@ -1113,6 +1183,14 @@ pub(crate) fn parse_phone_number(input: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn field_numbers_say_the_kind_only() {
+        let mut message = wa::Message::default();
+        message.conversation = Some("hi".into());
+        assert_eq!(super::field_numbers(&message), [1]);
+        assert!(super::field_numbers(&wa::Message::default()).is_empty());
+    }
+
     use super::*;
 
     #[test]
