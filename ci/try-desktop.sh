@@ -44,6 +44,12 @@ fail() {
   echo "::error::$*"
   stop
   logs
+  # Why, in the job's log: the end of what the app printed.
+  if [ -s "$out/output.txt" ]; then
+    echo "::group::The end of Estuary's output (output.txt)"
+    tail -n 40 "$out/output.txt"
+    echo "::endgroup::"
+  fi
   exit 1
 }
 

@@ -434,6 +434,17 @@ Compose 1.13 keeps jpackage's resource folder internal. The RPM's scripts run th
 (an install only warns; an uninstall fails, `sudo rpm -e --noscripts estuary` gets around it);
 nothing on the Ubuntu runners edits an RPM after the fact, so that waits for a rebuild of it.
 
+**RPM requirements** (from 0.8.1; `buildSrc/…/RpmPackage.kt`): jpackage looks up the packages
+that provide the libraries the app links against only for the build system's own kind of package.
+On the Ubuntu runners it does that for the DEB but leaves the RPM requiring only `xdg-utils`, so
+in a bare Fedora Estuary installed and exited at once (the release's try caught it). `packageRpm`
+now passes `--linux-package-deps` with every library the folder's ELF files need (`DT_NEEDED`) and
+don't bring themselves, as RPM capabilities (`libasound.so.2()(64bit)`), which any RPM system's
+packages provide whatever they're called. Only files on disk are read, as jpackage does for the
+DEB; native libraries inside jars (MapLibre's, JNA's) load only when used. The list is read
+through a Gradle `ValueSource` when the task runs: a `map` on the app folder's provider runs when
+the configuration cache is stored, before `createDistributable` has built the folder.
+
 **AppImage** (`./gradlew :desktop:packageAppImageFile`, on Linux; `buildSrc/…/AppImageTask.kt`):
 it packs a copy of `createDistributable`'s folder, which every installer is made from since Compose
 1.13. Compose's own AppImage target is left out: its `packageAppImage` rewrites that folder without

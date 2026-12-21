@@ -14,7 +14,7 @@
 # - the AppImage on the runner itself.
 # A package that passes is copied to <checked folder>/<kind>/ (what the workflow uploads); one that
 # fails isn't, and stays out of the release. Exits 1 if any failed; the output folder has each
-# one's logs.
+# one's logs, and the end of the one that says why is printed.
 set -uo pipefail
 
 packages="$(cd "${1:?usage: ci/try-linux.sh <packages folder> <checked folder> <output folder>}" && pwd)"
@@ -42,11 +42,11 @@ if [ -n "$deb" ]; then
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq > /out/apt-update.log 2>&1
       apt-get install --yes /packages/*.deb xvfb curl > /out/apt-install.log 2>&1 \
-        || { echo "::error::apt could not install the DEB (apt-install.log)"; exit 1; }
+        || { echo "::error::apt could not install the DEB (apt-install.log)"; tail -n 30 /out/apt-install.log; exit 1; }
       Xvfb :99 -screen 0 1280x800x24 > /out/xvfb.log 2>&1 &
       DISPLAY=:99 bash /ci/try-desktop.sh /root/.local/share/estuary /out /opt/estuary/bin/Estuary || exit 1
       apt-get remove --yes estuary > /out/apt-remove.log 2>&1 \
-        || { echo "::error::apt could not remove the DEB (apt-remove.log)"; exit 1; }
+        || { echo "::error::apt could not remove the DEB (apt-remove.log)"; tail -n 30 /out/apt-remove.log; exit 1; }
     '; then pass deb "$deb"; else fail deb; fi
 fi
 
@@ -56,11 +56,11 @@ if [ -n "$rpm" ]; then
   if docker run --rm -v "$packages/rpm:/packages:ro" -v "$ci:/ci:ro" -v "$out/rpm:/out" fedora:44 bash -c '
       mkdir -p /etc/xdg/menus /usr/share/desktop-directories
       dnf install --assumeyes /packages/*.rpm xorg-x11-server-Xvfb curl procps-ng > /out/dnf-install.log 2>&1 \
-        || { echo "::error::dnf could not install the RPM (dnf-install.log)"; exit 1; }
+        || { echo "::error::dnf could not install the RPM (dnf-install.log)"; tail -n 30 /out/dnf-install.log; exit 1; }
       Xvfb :99 -screen 0 1280x800x24 > /out/xvfb.log 2>&1 &
       DISPLAY=:99 bash /ci/try-desktop.sh /root/.local/share/estuary /out /opt/estuary/bin/Estuary || exit 1
       dnf remove --assumeyes estuary > /out/dnf-remove.log 2>&1 \
-        || { echo "::error::dnf could not remove the RPM (dnf-remove.log)"; exit 1; }
+        || { echo "::error::dnf could not remove the RPM (dnf-remove.log)"; tail -n 30 /out/dnf-remove.log; exit 1; }
     '; then pass rpm "$rpm"; else fail rpm; fi
 fi
 

@@ -2,10 +2,12 @@ import chat.estuary.build.AppImageTask
 import chat.estuary.build.MsixTask
 import chat.estuary.build.WindowsPe
 import chat.estuary.build.DebPackage
+import chat.estuary.build.RpmPackage
 import chat.estuary.build.WindowsSigning
 import chat.estuary.build.hostLibraryFileName
 import javax.inject.Inject
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 
 // The desktop app (Windows, Linux, macOS): Compose for Desktop on the JVM, sharing shared/ with
 // the Android app. `./gradlew :desktop:run` starts it with the Rust core built for this computer.
@@ -312,6 +314,14 @@ tasks.matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }.con
     doLast {
         out.listFiles { file -> file.extension == "deb" }.orEmpty().forEach { DebPackage.allowMenuFailures(services.exec, logger, it) }
     }
+}
+
+// The RPM requires the system libraries the app links against (RpmPackage, buildSrc, says why
+// jpackage leaves them out when it builds on Ubuntu), read from the app's folder once
+// createDistributable has made it.
+tasks.withType<AbstractJPackageTask>().matching { it.name == "packageRpm" || it.name == "packageReleaseRpm" }.configureEach {
+    val requires = providers.of(RpmPackage.Requires::class) { parameters.appDir.set(appImage) }
+    freeArgs.addAll(requires.map { listOf("--linux-package-deps", it) })
 }
 
 // Packaging reads the icons and the core; the Compose plugin registers its tasks late. Its
