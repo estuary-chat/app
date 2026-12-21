@@ -128,12 +128,18 @@ jobs:
             [ -f "changelog/$VERSION.md" ] \
               || { echo "::error::changelog/$VERSION.md is missing: it's the release's notes"; exit 1; }
           fi
-          # wanted <build> <the file that shows the release has it>
+          # wanted <build> <the files it publishes…>: with "missing", if the release lacks any of them
+          # (each package is tried on its own, so one can be missing while the rest went out; publish
+          # keeps those and adds only what's new).
           wanted() {
+            local build="$1" file
+            shift
             case "$BUILDS" in
               all) true ;;
-              missing) ! grep -qxF "$2" <<< "$published" ;;
-              *) [ "$BUILDS" = "${1%%-*}" ] ;;
+              missing)
+                for file in "$@"; do grep -qxF "$file" <<< "$published" || return 0; done
+                return 1 ;;
+              *) [ "$BUILDS" = "${build%%-*}" ] ;;
             esac
           }
           windows=':desktop:packageMsi :desktop:packageExe :desktop:packageMsix'
@@ -142,13 +148,21 @@ jobs:
           add() {
             desktop="$(jq -c --arg os "$1" --arg name "$2" --arg tasks "$3" '. + [{os: $os, name: $name, tasks: $tasks}]' <<< "$desktop")"
           }
-          if wanted windows-x64 "Estuary-$VERSION-x64.msi"; then add windows-2025 windows-x64 "$windows"; fi
-          if wanted windows-arm64 "Estuary-$VERSION-arm64.msi"; then add windows-11-arm windows-arm64 "$windows"; fi
-          if wanted linux-x64 "estuary_${VERSION}_amd64.deb"; then add ubuntu-24.04 linux-x64 "$linux"; fi
-          if wanted linux-arm64 "estuary_${VERSION}_arm64.deb"; then add ubuntu-24.04-arm linux-arm64 "$linux"; fi
+          if wanted windows-x64 "Estuary-$VERSION-x64.msi" "Estuary-$VERSION-x64.exe"; then
+            add windows-2025 windows-x64 "$windows"
+          fi
+          if wanted windows-arm64 "Estuary-$VERSION-arm64.msi" "Estuary-$VERSION-arm64.exe"; then
+            add windows-11-arm windows-arm64 "$windows"
+          fi
+          if wanted linux-x64 "estuary_${VERSION}_amd64.deb" "estuary-$VERSION-1.x86_64.rpm" "Estuary-$VERSION-x86_64.AppImage"; then
+            add ubuntu-24.04 linux-x64 "$linux"
+          fi
+          if wanted linux-arm64 "estuary_${VERSION}_arm64.deb" "estuary-$VERSION-1.aarch64.rpm" "Estuary-$VERSION-aarch64.AppImage"; then
+            add ubuntu-24.04-arm linux-arm64 "$linux"
+          fi
           if wanted macos-arm64 "Estuary-$VERSION-macos-arm64.dmg"; then add macos-15 macos-arm64 ':desktop:createDistributable'; fi
           android=false
-          if wanted android "Estuary-$VERSION.apk"; then android=true; fi
+          if wanted android "Estuary-$VERSION.apk" "Estuary-$VERSION.aab"; then android=true; fi
           echo "Builds ($BUILDS): android=$android, desktop=$(jq -r 'map(.name) | join(", ")' <<< "$desktop")"
           {
             echo "android=$android"
