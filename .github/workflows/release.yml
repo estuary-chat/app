@@ -371,14 +371,22 @@ jobs:
           ESTUARY_MSIX_PUBLISHER_NAME: ${{ vars.ESTUARY_MSIX_PUBLISHER_NAME }}
           ESTUARY_SIGN_TIMESTAMP_URL: ${{ vars.ESTUARY_SIGN_TIMESTAMP_URL }}
         # Through bash: gradlew may lack its executable bit (committed from Windows).
+        # Downloads that fail for a while (see ci/release-build.sh): Gradle and cargo retry each
+        # request more, and a build that still failed on one runs again, up to four times.
         run: |
-          gradle() { bash ./gradlew --no-daemon -Pestuary.desktopCore=release "$@"; }
+          export CARGO_NET_RETRY=10
+          net=(-Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000
+            -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000)
+          gradle() { bash ./gradlew --no-daemon -Pestuary.desktopCore=release "${net[@]}" "$@"; }
           build() {
-            gradle "$@" 2>&1 | tee "$RUNNER_TEMP/gradle.log" && return
-            grep -qiE 'could not (resolve|get|head|download)|received status code' "$RUNNER_TEMP/gradle.log" || return 1
-            echo "::warning::A download failed; trying once more in a minute"
-            sleep 60
-            gradle "$@"
+            local wait
+            for wait in 60 180 300 ""; do
+              gradle "$@" 2>&1 | tee "$RUNNER_TEMP/gradle.log" && return
+              grep -qiE 'could not (resolve|get|head|download)|received status code|failed to (download|get) |spurious network error' "$RUNNER_TEMP/gradle.log" || return 1
+              [ -n "$wait" ] || { echo "::error::Downloads kept failing (4 tries)"; return 1; }
+              echo "::warning::A download failed; trying again in $wait s"
+              sleep "$wait"
+            done
           }
           build :bindings:cargoHostReleaseBuild
           build $TASKS

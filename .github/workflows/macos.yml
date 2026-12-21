@@ -86,9 +86,22 @@ jobs:
         run: cargo test -p estuary-desktop-calls --locked
 
       # A debug core, with the call media: quicker to build, slower to run.
+      # Downloads that fail for a while: as in release.yml, retried.
       - name: Build the app
         run: |
-          build() { bash ./gradlew --no-daemon "$@"; }
+          export CARGO_NET_RETRY=10
+          net=(-Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000
+            -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000)
+          build() {
+            local wait
+            for wait in 60 180 300 ""; do
+              bash ./gradlew --no-daemon "${net[@]}" "$@" 2>&1 | tee "$RUNNER_TEMP/gradle.log" && return
+              grep -qiE 'could not (resolve|get|head|download)|received status code|failed to (download|get) |spurious network error' "$RUNNER_TEMP/gradle.log" || return 1
+              [ -n "$wait" ] || { echo "::error::Downloads kept failing (4 tries)"; return 1; }
+              echo "::warning::A download failed; trying again in $wait s"
+              sleep "$wait"
+            done
+          }
           build :bindings:uniffiBindgen
           build :desktop:createDistributable
 

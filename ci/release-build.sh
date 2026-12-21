@@ -49,15 +49,25 @@ EOF
 # 16 GB can run out with the Kotlin compiler beside it). The Kotlin bindings are read from that
 # same library (UniFFI reads Android's ELF as well as this computer's), copied out of the build so
 # the bindings task doesn't read another task's output; so no core is built for this computer.
-# Maven Central now and then refuses a download for a moment (HTTP 409, 429, 5xx), failing the
-# build before anything compiles: a build that failed on a download is tried once more.
-run_gradle() { gradle --no-daemon --console=plain "$@"; }
+# Maven Central and Gradle's plugin portal now and then refuse or drop downloads, sometimes for
+# minutes (HTTP 409, 429, 5xx, resets), failing the build before anything compiles; crates.io too.
+# Gradle retries each request more and waits longer for it (GRADLE_NET), cargo too
+# (CARGO_NET_RETRY), and a build that still failed on a download is run again, up to four times,
+# after 1, 3 and 5 minutes. Other failures aren't retried.
+export CARGO_NET_RETRY="${CARGO_NET_RETRY:-10}"
+GRADLE_NET=(-Dorg.gradle.internal.repository.max.retries=6 -Dorg.gradle.internal.repository.initial.backoff=2000
+    -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000)
+DOWNLOAD_FAILED='could not (resolve|get|head|download)|received status code|failed to (download|get) |spurious network error'
+run_gradle() { gradle --no-daemon --console=plain "${GRADLE_NET[@]}" "$@"; }
 build() {
-    run_gradle "$@" 2>&1 | tee /tmp/gradle.log && return
-    grep -qiE 'could not (resolve|get|head|download)|received status code' /tmp/gradle.log || return 1
-    echo "A download failed; trying once more in a minute" >&2
-    sleep 60
-    run_gradle "$@"
+    local wait
+    for wait in 60 180 300 ""; do
+        run_gradle "$@" 2>&1 | tee /tmp/gradle.log && return
+        grep -qiE "$DOWNLOAD_FAILED" /tmp/gradle.log || return 1
+        [ -n "$wait" ] || { echo "Downloads kept failing (4 tries)" >&2; return 1; }
+        echo "A download failed; trying again in $wait s" >&2
+        sleep "$wait"
+    done
 }
 build :android:cargoNdkBuildRelease
 rm -rf build/bindings-core && mkdir -p build/bindings-core
