@@ -1,7 +1,7 @@
 # Pinned Rust toolchain. rustup installs it (and the Android targets) automatically
 # the first time any cargo command runs in this repository.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
 targets = [

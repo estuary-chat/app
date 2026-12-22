@@ -114,6 +114,9 @@ impl MatrixMedia {
         let mut options = RoomOptions::default();
         options.adaptive_stream = true;
         options.dynacast = true;
+        // FlexFEC for video (on by default since livekit 0.15): off until it's been tried with the
+        // Android app and Element Call on the other end.
+        options.flex_fec = false;
         options.encryption = keys.clone().map(|key_provider| E2eeOptions {
             encryption_type: EncryptionType::Gcm,
             key_provider,

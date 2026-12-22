@@ -22,7 +22,7 @@ ARG CARGO_NDK_VERSION=4.1.2
 # This stage runs again whenever anything in the repository changes, but it's quick; the slow
 # steps below copy its output, and Docker caches them by content, so they run again only when a
 # manifest or build file did change.
-FROM --platform=$BUILDPLATFORM alpine:3.22 AS inputs
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS inputs
 COPY . /src
 RUN cd /src && mkdir -p /cargo /gradle \
     && { echo rust/Cargo.lock; find . -path ./rust/target -prune -o -name Cargo.toml -print; } \
@@ -85,12 +85,12 @@ FROM eclipse-temurin:25-jdk-noble
 LABEL org.opencontainers.image.source=https://github.com/estuary-chat/app
 
 # Keep these in step with gradle/libs.versions.toml (ndk) and readme.md › "Prerequisites".
-ARG ANDROID_NDK_VERSION=27.1.12297006
+ARG ANDROID_NDK_VERSION=27.3.13750724
 # Platforms have minor versions now: the package is "platforms;android-37.1" (compileSdk 37.1:
 # Jetpack Compose 1.13 needs it).
 ARG ANDROID_PLATFORM=android-37.1
 ARG ANDROID_BUILD_TOOLS=37.0.0
-ARG CMDLINE_TOOLS_BUILD=14742923
+ARG CMDLINE_TOOLS_BUILD=17093898
 
 ENV ANDROID_HOME=/opt/android-sdk
 ENV PATH=/root/.cargo/bin:/opt/gradle/bin:${ANDROID_HOME}/cmdline-tools/latest/bin:${PATH}

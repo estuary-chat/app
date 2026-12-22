@@ -2,59 +2,60 @@
 agp = "9.5.3"
 # AGP 9 brings Kotlin 2.2.10; the Compose compiler plugin below puts this newer Kotlin Gradle
 # plugin on the build classpath instead (the newest one wins).
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # Must be installed in the Android SDK; cargo-ndk and AGP's symbol stripping both use it.
-ndk = "27.1.12297006"
+ndk = "27.3.13750724"
 androidxAnnotation = "1.11.0"
-coreKtx = "1.19.1"
+coreKtx = "1.20.0"
 lifecycle = "2.11.1"
-activityCompose = "1.13.0"
+activityCompose = "1.13.1"
 # Compose 1.13.1 (needs compileSdk 37.1: SDK Platform 37.1, which AGP downloads when missing).
 composeBom = "2026.12.00"
 # The BOM's own Material 3 (the rich-text editor below was built against a 1.5.0 alpha).
 material3 = "1.5.0"
-# The rich-text (WYSIWYG) composer, Apache-2.0. 1.2.x needs Kotlin 2.4 and Compose 1.12.
-richEditor = "1.2.1"
+# The rich-text (WYSIWYG) composer, Apache-2.0. 1.3.x needs Kotlin 2.4.20 and Compose 1.12.1; it
+# makes typed addresses links by default, which the composer turns off (RichComposer.kt).
+richEditor = "1.3.0"
 coroutines = "1.11.0"
 # kotlinx-datetime (Apache 2.0): the version Compose Multiplatform's material3 already uses.
 kotlinxDatetime = "0.7.1"
-# kotlinx-serialization-json (Apache 2.0): the version the Android app already has through LiveKit.
-kotlinxSerialization = "1.7.3"
+# kotlinx-serialization-json (Apache 2.0); LiveKit asks for an older one, which this replaces.
+kotlinxSerialization = "1.13.0"
 navigation3 = "1.2.2"
 material3Adaptive = "1.3.0"
 # Custom Tabs: the OAuth (MAS) sign-in page, and web links when they open in the app.
 browser = "1.10.0"
-# App lock: fingerprint, face or the screen lock (Apache-2.0). 1.1.0 is the latest stable
-# (1.2.0 never left alpha; 1.4.0 is a release candidate). BiometricPrompt needs a FragmentActivity.
-biometric = "1.1.0"
-fragment = "1.9.1"
+# App lock: fingerprint, face or the screen lock (Apache-2.0). BiometricPrompt needs a
+# FragmentActivity.
+biometric = "1.4.0"
+fragment = "1.9.2"
 # JNA is what the UniFFI-generated Kotlin uses to call into libestuary_core.so.
 jna = "5.19.1"
 # Calls (MatrixRTC media): LiveKit's Android SDK, Apache-2.0, on libwebrtc (BSD-3).
-livekit = "2.31.0"
+livekit = "2.32.0"
 # rustls-platform-verifier's Kotlin half is copied into the app (with a fix, see the file); this
 # is the `rustls-platform-verifier-android` version it came from. MUST equal Cargo.lock's (checked).
 rustlsPlatformVerifier = "0.2.0"
 # Material You color schemes from a seed color (Kotlin port of Google's material-color-utilities).
-# 4.0.x is the last line built against Kotlin 2.2; 5.x+ needs Kotlin 2.4.
-materialColorUtilities = "4.0.5"
+# 6.x regenerates the colours from a newer spec (SPEC_2025 by default): a look change, not taken yet.
+materialColorUtilities = "5.0.1"
 # QR code scanning: CameraX for the preview and frames (Apache-2.0), ZXing to decode (Apache-2.0).
 camerax = "1.7.0"
-zxing = "3.5.4"
+zxing = "3.6.0"
 # Images, and animated GIF/WebP (coil-gif) (Apache-2.0). 3.7.x is built on Skiko 0.156, as Compose
 # Multiplatform 1.13 (3.6.x was 0.150, for 1.12).
 coil = "3.7.0"
 # Animated (Lottie) WhatsApp stickers (Apache-2.0).
 lottie = "6.7.1"
 # Video and voice note playback, the playback service (Apache-2.0).
-media3 = "1.11.1"
+media3 = "1.11.2"
 # Matrix push through Google's Firebase Cloud Messaging: the SDK is Apache-2.0 and relies on
 # Google Play services (Android SDK licence). Without Play services there's simply no Firebase push.
 firebaseMessaging = "26.0.3"
 # Maps (shared places and live locations): MapLibre Native (BSD-2-Clause; brings MapLibre's
 # geojson and turf (Apache-2.0), gestures (BSD-2-Clause) and Timber (Apache-2.0)). Tiles and
 # styles from OpenFreeMap (no key, no limits); no telemetry.
-maplibre = "13.8.0"
+maplibre = "13.8.1"
 # Matrix push through a UnifiedPush distributor such as ntfy (Apache-2.0; brings Tink, Apache-2.0).
 unifiedPush = "3.3.6"
 # The connector depends on JVM Tink, whose full protobuf-java clashes with Firebase's protobuf-lite.
@@ -82,18 +83,17 @@ compottie = "2.4.0"
 # Desktop maps (BSD-3-Clause): MapLibre Native through its FFI and LWJGL, drawn into the window's GPU
 # surface. 0.22 is built for Compose Multiplatform 1.13: 0.20's previews (its snapshotter) called a
 # Compose 1.12 internal that 1.13 changed (NoSuchMethodError, so every preview fell back to plain),
-# and 0.21's Windows ARM64 runtime carried an x64 C runtime. 0.22 is built with Kotlin 2.5.0 (its
-# stdlib comes along). The runtime artifact is per OS and CPU (desktop/build.gradle.kts).
+# and 0.21's Windows ARM64 runtime carried an x64 C runtime. 0.22 is built with Kotlin 2.5.0. The runtime artifact is per OS and CPU (desktop/build.gradle.kts).
 maplibreCompose = "0.22.0"
 # Desktop tray and system notifications (MIT): Nucleus's tray (the system's own menu: Windows,
 # the StatusNotifierItem tray on Linux, the macOS menu bar) and notifications (Windows toasts,
 # Freedesktop notifications, macOS User Notifications), with their JNI libraries for each OS and
 # CPU. Only these modules: the app keeps Compose's own application and windows. 3.0.x needs
 # Compose Multiplatform 1.13.
-nucleus = "3.0.8"
+nucleus = "3.0.9"
 junit = "4.13.2"
-junitVersion = "1.1.5"
-espressoCore = "3.5.1"
+junitVersion = "1.3.0"
+espressoCore = "3.7.0"
 
 [libraries]
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }

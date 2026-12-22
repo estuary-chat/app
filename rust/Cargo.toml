@@ -26,8 +26,8 @@ estuary-ffi = { path = "crates/ffi" }
 estuary-matrix = { path = "crates/matrix" }
 estuary-whatsapp = { path = "crates/whatsapp" }
 # Matrix. Default features are off: we add SQLite bundled (Android exposes no system SQLite to the
-# NDK). TLS is rustls + aws-lc-rs, the only TLS option matrix-sdk 0.20 offers.
-matrix-sdk = { version = "=0.20.0", default-features = false, features = [
+# NDK). TLS is rustls + aws-lc-rs, the only TLS option matrix-sdk 0.21 offers.
+matrix-sdk = { version = "=0.21.0", default-features = false, features = [
     "e2e-encryption",
     "automatic-room-key-forwarding",
     # Messages typed in Markdown are sent with an HTML body (pulldown-cmark, MIT).
@@ -42,8 +42,8 @@ matrix-sdk = { version = "=0.20.0", default-features = false, features = [
 ] }
 # matrix-sdk's own base crate (Apache-2.0, no extra code compiled): the crypto crate's identity
 # states, which matrix-sdk doesn't re-export (an identity changed since it was first seen).
-matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["e2e-encryption"] }
-matrix-sdk-ui ={ version = "=0.20.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+matrix-sdk-base = { version = "=0.21.0", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk-ui = { version = "=0.21.0", default-features = false, features = ["rustls-aws-lc-rs"] }
 # WhatsApp (MIT). 0.x, so pinned exactly and kept behind the Network trait. Default features are
 # off: `simd` needs nightly Rust, and the bundled SQLite/ureq pieces are replaced below.
 # `voip-encoded` + `voip-relay-native`: 1:1 voice calls (signalling, relays, SRTP; webrtc-rs's
@@ -68,7 +68,7 @@ opus = "=0.4.0"
 # turn off its run-time CPU check on Windows on ARM (see core/Cargo.toml).
 opusic-sys = "=0.7.9"
 # whatsapp-rust's Signal/session store. Without its `bundled-sqlite` feature it links the same
-# SQLite as matrix-sdk (through diesel 2.4 and libsqlite3-sys 0.39); two copies cannot coexist.
+# SQLite as matrix-sdk (through diesel 2.4 and libsqlite3-sys 0.40); two copies cannot coexist.
 whatsapp-rust-sqlite-storage = { version = "=0.9.0", default-features = false }
 # The versions below are the ones matrix-sdk already resolves, so no duplicates are compiled.
 # WhatsApp calls' audio packets go through these (whatsapp-rust's own versions; MIT OR Apache-2.0).
@@ -76,29 +76,29 @@ async-channel = "=2.5.0"
 bytes = "=1.12.2"
 async-trait = "=0.1.92"
 chacha20poly1305 = "=0.11.0"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 futures-util = "=0.3.34"
 # Shared WhatsApp group history is zlib-compressed (already in the build, through whatsapp-rust).
 flate2 = "=1.1.11"
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 hkdf = "=0.13.0"
 qrcode = { version = "=0.15.0", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
 # Must stay the version matrix-sdk-sqlite uses: one libsqlite3-sys per binary. `fallible_uint`
 # (usize/u64 parameters) is on through matrix-sdk-sqlite anyway; named here for estuary-base.
-rusqlite = { version = "=0.41.1", features = ["bundled", "fallible_uint"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+rusqlite = { version = "=0.43.0", features = ["bundled", "fallible_uint"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 # Media types of uploads (matrix-sdk's own version; MIT OR Apache-2.0).
 mime = "=0.3.18"
-serde_json = "=1.0.154"
-sha2 = "=0.11.2"
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", default-features = false }
+tokio = { version = "=1.55.0", default-features = false }
 # Desktop calls (crates/desktop-calls only; Android uses the LiveKit Android SDK): LiveKit's Rust SDK,
 # Apache-2.0, with its prebuilt WebRTC (BSD-3-Clause and the notices of what it bundles, FFmpeg's
 # LGPL-2.1 among them). TLS through rustls with the system's roots, like the rest of the core.
-livekit = { version = "=0.13.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+livekit = { version = "=0.15.0", default-features = false, features = ["native", "rustls-tls-native-roots"] }
 # Desktop WhatsApp calls: the microphone and speakers (WASAPI on Windows, ALSA on Linux, Core Audio
 # on macOS), Apache-2.0.
 cpal = "=0.18.2"
@@ -107,13 +107,13 @@ cpal = "=0.18.2"
 nokhwa = { version = "=0.10.11", default-features = false }
 # Building crates/desktop-calls' H.264 shims against the prebuilt WebRTC's headers: the versions
 # webrtc-sys already builds with.
-cc = "=1.12.0"
+cc = "=1.15.0"
 webrtc-sys-build = "=0.3.22"
 # Release builds log INFO and above only (core/src/logging.rs), so DEBUG and TRACE calls are left
 # out of them altogether: smaller and cheaper. `log` too: whatsapp-rust and others log through it.
-tracing = { version = "=0.1.44", features = ["release_max_level_info"] }
+tracing = { version = "=0.1.45", features = ["release_max_level_info"] }
 log = { version = "=0.4.35", features = ["release_max_level_info"] }
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std", "tracing-log"] }
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "registry", "std", "tracing-log"] }
 # Folding names for search (lowercase, no accents). (MIT OR Apache-2.0) AND Unicode-3.0.
 unicode-normalization = "=0.1.26"
 uniffi = "=0.33.0"
@@ -123,7 +123,7 @@ proc-macro2 = "=1.0.107"
 quote = "=1.0.47"
 syn = "=2.0.119"
 # Android only.
-jni = "=0.22.4"
+jni = "=0.22.5"
 paranoid-android = "=0.2.2"
 rustls-platform-verifier = "=0.7.1"
 
@@ -146,22 +146,22 @@ wacore-derive = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev
 wacore-libsignal = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
 wacore-noise = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
 waproto = { git = "https://github.com/estuary-chat/whatsapp-rust.git", rev = "7b23022f02b244cb1c0bbb87994a809cde06986a" }
-# matrix-sdk 0.20.0 with one addition, from our fork's `estuary-0.20` branch (upstream's
-# matrix-sdk-0.20.0 release commit, bc1c5da, plus ours; not sent upstream):
-# - 18f9f99: `Room::prepare_encryption`, public: what sending an encrypted message does first
+# matrix-sdk 0.21.0 with one addition, from our fork's `estuary-0.21` branch (upstream's
+# matrix-sdk-0.21.0 release commit, 4ce4c51, plus ours; not sent upstream):
+# - 031b674 (first 18f9f99 on `estuary-0.20`): `Room::prepare_encryption`, public: what sending an encrypted message does first
 #   (sync the members, query outdated device lists, make Olm sessions, share the room key), so
 #   the app does it while the user types. In a big room that work is what made sending slow;
 #   upstream keeps `preshare_room_key` private, with a TODO to expose it for this.
 # Every matrix-sdk crate comes from that commit, as above. When a release has an equivalent:
 # bump the pins, delete these lines, and run `python tools/gen_licenses.py`.
-matrix-sdk = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-base = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-common = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-crypto = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-indexeddb = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-sqlite = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-store-encryption = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
-matrix-sdk-ui = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "18f9f994b98e35e82aea10842cd2ccde057294d6" }
+matrix-sdk = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-base = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-common = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-crypto = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-indexeddb = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-sqlite = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-store-encryption = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
+matrix-sdk-ui = { git = "https://github.com/estuary-chat/matrix-rust-sdk.git", rev = "031b674c4e734bd6b2e48d252ba0bc028f2e6ac6" }
 
 # Debug APKs: our own crate stays unoptimised for debugging, but dependencies are
 # optimised so crypto, SQLite and sync code are not unusably slow on a phone.

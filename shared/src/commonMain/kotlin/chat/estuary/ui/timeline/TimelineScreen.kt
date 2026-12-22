@@ -2231,7 +2231,7 @@ private fun Composer(
         .collectAsStateWithLifecycle().value.enterSends.sends(LocalApp.current.platform.hardwareKeyboard)
     // The chat's draft, kept as it's typed (with its formatting).
     val editor = rememberSaveable(draftKey, saver = RichComposerSaver) {
-        RichTextState().apply { loadDraft(drafts, draftKey) }
+        composerState().apply { loadDraft(drafts, draftKey) }
     }
     val colors = MaterialTheme.colorScheme
     LaunchedEffect(editor, colors) {

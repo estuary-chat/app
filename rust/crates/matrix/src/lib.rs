@@ -1739,9 +1739,9 @@ async fn latest_preview(
             }),
             Some(convert::millis(timestamp)),
         ),
-        LatestEventValue::RemoteInvite { timestamp, .. } => {
-            (None, Some(convert::millis(timestamp)))
-        }
+        // An invite carries no time of its own (0.20's was when it was first seen, made up), so
+        // invites, listed first, keep no time and go by name among themselves.
+        LatestEventValue::RemoteInvite { .. } => (None, None),
         LatestEventValue::None => (None, None),
     }
 }

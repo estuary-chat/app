@@ -210,6 +210,13 @@ fun RichTextState.deleteBeforeCursor() {
     removeTextRange(TextRange(start, end))
 }
 
+/**
+ * A composer's editor. Addresses stay text as typed or pasted: the editor would make them links
+ * as it goes (on by default since compose-rich-editor 1.3), which would send every message with an
+ * address in it as formatted text. Receiving apps and the timeline link them anyway.
+ */
+fun composerState(): RichTextState = RichTextState().apply { config.autoLinkEnabled = false }
+
 /** Keeps the composer's text and formatting across configuration changes. */
 val RichComposerSaver: Saver<RichTextState, *> = listSaver(
     save = { state ->
@@ -217,7 +224,7 @@ val RichComposerSaver: Saver<RichTextState, *> = listSaver(
         listOf(document.toMatrixHtml(), state.selection.start, state.selection.end)
     },
     restore = { saved ->
-        RichTextState().apply {
+        composerState().apply {
             loadHtml(saved[0] as String)
             val length = annotatedString.text.length
             selection = TextRange((saved[1] as Int).coerceIn(0, length), (saved[2] as Int).coerceIn(0, length))
