@@ -8,6 +8,7 @@ import chat.estuary.core.MediaKind
 import chat.estuary.core.MediaUpload
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -85,6 +86,14 @@ class AndroidMediaTools(private val context: Context) : MediaTools {
                 }
             }
         }.getOrNull()?.asImageBitmap()
+    }
+
+    override suspend fun pictureSize(uri: String): Pair<Int, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            (bounds.outWidth to bounds.outHeight).takeIf { it.first > 0 && it.second > 0 }
+        }.getOrNull()
     }
 
     private companion object {

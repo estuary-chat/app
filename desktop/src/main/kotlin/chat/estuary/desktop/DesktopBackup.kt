@@ -67,7 +67,7 @@ internal class DesktopBackup(private val app: DesktopApp) : AppBackup {
         val me = ProcessHandle.current()
         DesktopPaths.launcher?.let { command ->
             // The new one waits for this one to end, which holds the single-instance lock.
-            runCatching { ProcessBuilder(command, AFTER_PID, me.pid().toString()).start() }
+            val _ = runCatching { ProcessBuilder(command, AFTER_PID, me.pid().toString()).start() }
         }
         exitProcess(0)
     }

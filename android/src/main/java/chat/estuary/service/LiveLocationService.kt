@@ -143,7 +143,7 @@ class LiveLocationService : Service() {
         timers.remove(chat)?.cancel()
         val app = application as EstuaryApplication
         scope.launch {
-            runCatching { app.core.get().stopLiveLocation(chat) }
+            val _ = runCatching { app.core.get().stopLiveLocation(chat) }
             finishIfIdle()
         }
         if (_active.value.isNotEmpty()) showNotification()
@@ -165,7 +165,7 @@ class LiveLocationService : Service() {
             .firstOrNull { manager.hasProvider(it) && manager.isProviderEnabled(it) } ?: return
         val follower = LocationListener { send(it) }
         listener = follower
-        runCatching { manager.requestLocationUpdates(provider, MIN_INTERVAL_MS, 10f, follower, mainLooper) }
+        val _ = runCatching { manager.requestLocationUpdates(provider, MIN_INTERVAL_MS, 10f, follower, mainLooper) }
     }
 
     @SuppressLint("MissingPermission")

@@ -241,7 +241,7 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
             ) { matrix, delivery -> matrix to delivery }
                 .distinctUntilChanged()
                 .collectLatest { (matrix, _) ->
-                    if (matrix.isNotEmpty()) runCatching { chat.estuary.push.Push.sync(this@EstuaryApplication) }
+                    if (matrix.isNotEmpty()) { val _ = runCatching { chat.estuary.push.Push.sync(this@EstuaryApplication) } }
                 }
         }
         // Keep the connections open while needed: any WhatsApp account (it has no push), or

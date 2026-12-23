@@ -40,8 +40,15 @@ sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
 yes 2> /dev/null | "$sdkmanager" --licenses > /dev/null 2>&1
 "$sdkmanager" --install emulator platform-tools "$image" > "$out/sdkmanager.log" 2>&1 \
   || { echo "::error::sdkmanager failed (sdkmanager.log)"; exit 1; }
+# One folder for the AVD that avdmanager and the emulator both use: left to their defaults, the
+# runner's avdmanager made it where the emulator didn't look ("Unknown AVD name"). Not in the
+# output folder: its disk images (gigabytes) would go into the uploaded logs.
+export ANDROID_AVD_HOME="${RUNNER_TEMP:-/tmp}/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force --name try --package "$image" --device pixel_6 \
-  > "$out/avdmanager.log" 2>&1 || { echo "::error::avdmanager failed (avdmanager.log)"; exit 1; }
+  > "$out/avdmanager.log" 2>&1 || { echo "::error::avdmanager failed (avdmanager.log)"; tail -n 30 "$out/avdmanager.log"; exit 1; }
+[ -f "$ANDROID_AVD_HOME/try.ini" ] \
+  || { echo "::error::avdmanager made no AVD in $ANDROID_AVD_HOME (avdmanager.log)"; tail -n 30 "$out/avdmanager.log"; exit 1; }
 
 emulator="$sdk/emulator/emulator"
 # Without KVM the emulator stops at once (or crawls): say so plainly.

@@ -206,7 +206,7 @@ class CoreCalls(
                     if (gen != generation) return@launch
                     val connected = media
                     if (connected != null) {
-                        runCatching { connected.setKey(participantId, index, key) }
+                        val _ = runCatching { connected.setKey(participantId, index, key) }
                     } else {
                         pendingKeys.add(Triple(participantId, index, key))
                     }
@@ -241,9 +241,9 @@ class CoreCalls(
         media = connected
         frames = FrameSource { key, after, width, height -> connected.videoFrame(key, after, width, height) }
         loadDevices { connected.audioOutputs() }
-        pendingKeys.forEach { (id, index, key) -> runCatching { connected.setKey(id, index, key) } }
+        pendingKeys.forEach { (id, index, key) -> val _ = runCatching { connected.setKey(id, index, key) } }
         pendingKeys.clear()
-        if (_state.value?.micOn == false) runCatching { connected.setMicrophone(false) }
+        if (_state.value?.micOn == false) { val _ = runCatching { connected.setMicrophone(false) } }
         _state.update { it?.copy(phase = if (remote.isEmpty()) CallPhase.Waiting else CallPhase.Connected) }
         refresh()
         if (video) setCamera(true)
@@ -409,7 +409,7 @@ class CoreCalls(
                     if (gen != generation) return@launch
                     val state = _state.value ?: return@launch
                     if (state.cameraOn || state.sharingScreen) {
-                        runCatching { whatsApp?.setDeviceCamera(false) }
+                        val _ = runCatching { whatsApp?.setDeviceCamera(false) }
                         _state.update { it?.copy(cameraOn = false, sharingScreen = false) }
                         refreshWhatsApp()
                         platform.toast(getString(Res.string.call_wa_video_refused, state.name).asUiText(), long = true)
@@ -598,10 +598,10 @@ class CoreCalls(
     }
 
     private suspend fun leave(call: MatrixCall?, media: CallMedia?, whatsApp: WhatsAppCall?) = withContext(NonCancellable) {
-        runCatching { media?.disconnect() }
-        runCatching { call?.leave() }
+        val _ = runCatching { media?.disconnect() }
+        val _ = runCatching { call?.leave() }
         // Tells the other side (once the call is over the core ignores it).
-        runCatching { whatsApp?.hangUp() }
+        val _ = runCatching { whatsApp?.hangUp() }
         media?.close()
         call?.close()
         whatsApp?.close()

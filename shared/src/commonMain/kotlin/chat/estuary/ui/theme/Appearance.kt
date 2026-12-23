@@ -73,6 +73,11 @@ data class Appearance(
     val messageTimes: MessageTimes = MessageTimes.OnSwipe,
     /** Labels under the icons of the floating tab bar. */
     val tabLabels: Boolean = false,
+    /**
+     * The desktop: the tab rail down the left hides, and slides in over the chat list when the
+     * pointer reaches the window's left edge.
+     */
+    val autoHideRail: Boolean = false,
 ) {
     /** The seed for generated schemes; `null` for wallpaper colors. */
     val seed: Color?
@@ -122,6 +127,7 @@ class AppearanceStore(private val stored: KeyValueStore) {
             putString("bubble_color", value.bubbleColor.name)
             putString("message_times", value.messageTimes.name)
             putBoolean("tab_labels", value.tabLabels)
+            putBoolean("auto_hide_rail", value.autoHideRail)
         }
 
         fun load(stored: KeyValueStore): Appearance {
@@ -141,6 +147,7 @@ class AppearanceStore(private val stored: KeyValueStore) {
                 bubbleColor = stored.enum("bubble_color", d.bubbleColor),
                 messageTimes = stored.enum("message_times", d.messageTimes),
                 tabLabels = stored.getBoolean("tab_labels", d.tabLabels),
+                autoHideRail = stored.getBoolean("auto_hide_rail", d.autoHideRail),
             )
         }
 

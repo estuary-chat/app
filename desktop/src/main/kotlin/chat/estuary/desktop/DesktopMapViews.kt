@@ -339,7 +339,7 @@ internal class DesktopMapViews(private val app: DesktopApp) : MapViews {
     }
 
     override suspend fun clearCache() {
-        runCatching { DefaultMapRuntime.instance.offlineStorage.clearAmbientCache() }
+        val _ = runCatching { DefaultMapRuntime.instance.offlineStorage.clearAmbientCache() }
         withContext(Dispatchers.IO) { cacheDir.deleteRecursively() }
     }
 

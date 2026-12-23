@@ -233,7 +233,7 @@ fun SendMediaDialog(
                         )
                         .sendOnEnter(enterSends, onNewLine = null, onSend = send),
                 )
-                if (focusCaption) LaunchedEffect(Unit) { runCatching { captionFocus.requestFocus() } }
+                if (focusCaption) LaunchedEffect(Unit) { val _ = runCatching { captionFocus.requestFocus() } }
                 if (drafts.any { it.isImage || it.isVideo }) {
                     FilterChip(
                         selected = hd,
@@ -419,6 +419,20 @@ fun sendDrafts(app: AppServices, chat: ChatRef, drafts: List<Draft>, hd: Boolean
  * stickers as WebP stickers and GIFs as videos that play like GIFs (as pictures if converting
  * one fails).
  */
+/**
+ * Whether a picture from the keyboard is a photo rather than a sticker: Gboard offers the latest
+ * screenshot through the same channel as stickers. Stickers are small (WhatsApp's are 512 px,
+ * Gboard's and Emoji Kitchen's about the same); screenshots and photos are well over 1024 px on
+ * their long side. GIFs are never photos.
+ */
+suspend fun keyboardImageIsPhoto(app: AppServices, uri: String): Boolean {
+    if (app.mediaTools.mimeType(uri) == "image/gif") return false
+    val (width, height) = app.mediaTools.pictureSize(uri) ?: return false
+    return maxOf(width, height) > KEYBOARD_STICKER_MAX_EDGE
+}
+
+private const val KEYBOARD_STICKER_MAX_EDGE = 1024
+
 fun sendKeyboardContent(app: AppServices, chat: ChatRef, uri: String, reply: ReplyTarget?) {
     app.appScope.launch {
         val mime = app.mediaTools.mimeType(uri) ?: "image/png"

@@ -44,7 +44,7 @@ internal fun TaskbarBadgeEffect(app: DesktopApp, window: Window, shown: Boolean)
             TaskbarBadge.Dot -> if (totals.chats > 0) DOT else 0
             TaskbarBadge.Off -> 0
         }
-        SwingUtilities.invokeLater { runCatching { setBadge(window, count, totals.chats) } }
+        SwingUtilities.invokeLater { val _ = runCatching { setBadge(window, count, totals.chats) } }
     }
 }
 

@@ -137,7 +137,7 @@ private object MapSnapshots {
         }
         val bitmap = stored ?: drawing.withPermit { draw(context, request) }?.also { drawn ->
             withContext(Dispatchers.IO) {
-                runCatching {
+                val _ = runCatching {
                     file.parentFile?.mkdirs()
                     file.outputStream().use { drawn.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 }

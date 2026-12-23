@@ -116,7 +116,7 @@ class FocusRegions {
             at < 0 -> if (step > 0) 0 else sorted.lastIndex
             else -> (at + step).mod(sorted.size)
         }
-        runCatching { sorted[next].requester.requestFocus() }
+        val _ = runCatching { sorted[next].requester.requestFocus() }
     }
 }
 

@@ -276,7 +276,7 @@ class TimelineViewModel(
                 1,
             ).first().chats.firstOrNull()
             // Opening a chat marked unread clears the mark (like reading it does).
-            if (summary?.isMarkedUnread == true) runCatching { core.setMarkedUnread(chat, false) }
+            if (summary?.isMarkedUnread == true) { val _ = runCatching { core.setMarkedUnread(chat, false) } }
             summary?.unreadCount?.toInt() ?: 0
         } catch (_: CoreException) {
             0

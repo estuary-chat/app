@@ -222,6 +222,14 @@ import chat.estuary.ui.media.ViewerItem
 import chat.estuary.ui.media.formatDuration
 import chat.estuary.ui.media.sendDrafts
 import chat.estuary.ui.media.sendKeyboardContent
+import chat.estuary.ui.media.keyboardImageIsPhoto
+import chat.estuary.widgets.ExtensionPicker
+import chat.estuary.widgets.ExtensionsBar
+import chat.estuary.widgets.ExtensionsLayout
+import chat.estuary.widgets.extensionRequests
+import chat.estuary.widgets.rememberExtensionOpener
+import chat.estuary.widgets.rememberExtensions
+import kotlinx.coroutines.flow.filterNotNull
 import chat.estuary.ui.media.sendVoice
 import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
 import com.mohamedrejeb.richeditor.model.RichTextState
@@ -336,6 +344,20 @@ private fun TimelineContent(
         )
     }
     var picked by remember { mutableStateOf<List<String>?>(null) }
+    val keyboardImages = rememberCoroutineScope()
+    // Matrix rooms' extensions (widgets); not in a thread's own screen.
+    val extensions = if (threadRoot == null) rememberExtensions(chat) else null
+    val extensionOpener = extensions?.let { rememberExtensionOpener(it) }
+    val extensionWidgets = extensions?.widgets?.collectAsStateWithLifecycle()
+    val extensionsManaged = extensions?.canManage?.collectAsStateWithLifecycle()
+    var pickingExtension by remember { mutableStateOf(false) }
+    if (pickingExtension && extensions != null && extensionOpener != null) {
+        ExtensionPicker(extensions, extensionOpener) { pickingExtension = false }
+    }
+    // Opened from the chat's info, or its chip asked back.
+    LaunchedEffect(extensionOpener) {
+        extensionOpener?.let { opener -> extensionRequests.filterNotNull().collect { opener.take(it) } }
+    }
     var sharingLocation by remember { mutableStateOf(false) }
     val locationPermission = rememberPermission(AppPermission.Location) { granted -> if (granted) sharingLocation = true }
     val pickContact = rememberPhoneNumberPicker { contactName, number -> viewModel.sendContact(contactName, number) }
@@ -432,6 +454,12 @@ private fun TimelineContent(
             onFormatting = { formatting = !formatting },
             onContact = pickContact,
             onCallLink = if (chat.network == NetworkKind.WHATS_APP && threadRoot == null) ({ makingCallLink = true }) else null,
+            // Rooms with extensions, or where the user may add one.
+            onExtensions = if (extensionWidgets?.value.isNullOrEmpty() && extensionsManaged?.value != true) {
+                null
+            } else {
+                { pickingExtension = true }
+            },
         )
     }
     if (makingCallLink) {
@@ -500,9 +528,10 @@ private fun TimelineContent(
     }
 
     AppBackHandler(enabled = app.platform.mouseAndKeyboard && state.selected.isNotEmpty(), onBack = viewModel::clearSelection)
+    ExtensionsLayout(extensions, extensionOpener, modifier) {
     Scaffold(
         // Files dragged onto the chat (desktop): the same screen as attaching them.
-        modifier = modifier.dropToSend { picked = it },
+        modifier = Modifier.dropToSend { picked = it },
         topBar = {
             Column {
             if (state.selected.isNotEmpty()) {
@@ -652,6 +681,9 @@ private fun TimelineContent(
             liveShares[chat]?.let { until ->
                 LiveShareBanner(until) { app.liveLocation.stop(chat) }
             }
+            if (extensions != null && extensionOpener != null) {
+                ExtensionsBar(extensions, extensionOpener) { pickingExtension = true }
+            }
             }
         },
         bottomBar = {
@@ -750,7 +782,17 @@ private fun TimelineContent(
                 isDirect = isDirect,
                 incoming = sharedText,
                 onIncomingUsed = { sharedText = null },
-                onKeyboardImage = { uri -> sendKeyboardContent(app, chat, uri, viewModel.takeReply()) },
+                // Stickers and GIFs go at once; a photo (Gboard's screenshot suggestion) opens
+                // the photo composer, as if attached.
+                onKeyboardImage = { uri ->
+                    keyboardImages.launch {
+                        if (keyboardImageIsPhoto(app, uri)) {
+                            picked = listOf(uri)
+                        } else {
+                            sendKeyboardContent(app, chat, uri, viewModel.takeReply())
+                        }
+                    }
+                },
                 onAttach = { attaching = true },
                 onPasteFiles = { picked = it },
                 formatting = formatting,
@@ -852,6 +894,7 @@ private fun TimelineContent(
                 modifier = Modifier.padding(padding),
             )
         }
+    }
     }
     forwarding?.let { events ->
         ForwardDialog(
@@ -2428,7 +2471,7 @@ private fun Composer(
     // With a hardware keyboard: the field has the cursor as soon as the chat opens (from the list,
     // search or a shortcut), so typing goes straight into it.
     if (LocalApp.current.platform.hardwareKeyboard) {
-        LaunchedEffect(draftKey) { runCatching { focus.requestFocus() } }
+        LaunchedEffect(draftKey) { val _ = runCatching { focus.requestFocus() } }
     }
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
@@ -2935,6 +2978,8 @@ private fun AttachSheet(
     onEvent: (() -> Unit)? = null,
     /** Makes a WhatsApp call link to send; `null`: not here. */
     onCallLink: (() -> Unit)? = null,
+    /** The room's extensions (Matrix widgets); `null`: it has none. */
+    onExtensions: (() -> Unit)? = null,
 ) {
     AppPopup(onDismissRequest = onDismiss, scrollable = true) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -2948,6 +2993,7 @@ private fun AttachSheet(
                 Triple(Res.drawable.ic_location, Res.string.attach_location, onLocation),
                 onContact?.let { Triple(Res.drawable.ic_contact, Res.string.attach_contact, it) },
                 onCallLink?.let { Triple(Res.drawable.ic_call, Res.string.attach_call_link, it) },
+                onExtensions?.let { Triple(Res.drawable.ic_extension, Res.string.attach_extensions, it) },
                 Triple(
                     Res.drawable.ic_text_format,
                     if (formattingShown) Res.string.attach_formatting_hide else Res.string.attach_formatting_show,

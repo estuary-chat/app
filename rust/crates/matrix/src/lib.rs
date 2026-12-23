@@ -42,6 +42,7 @@ mod space;
 mod subscriptions;
 mod timeline;
 mod trust;
+pub mod widgets;
 
 use std::{path::Path, pin::pin, sync::Arc, time::Duration};
 
@@ -268,8 +269,9 @@ pub struct MatrixNetwork {
 }
 
 /// Events kept off a timeline even though the app doesn't know them: their senders' own
-/// bookkeeping (call keys and members, bridges' delivery reports and markers), not messages.
-const UNSHOWN_TYPES: [&str; 7] = [
+/// bookkeeping (call keys and members, bridges' delivery reports and markers, the data of
+/// Nordeck's extensions: whiteboards, poll votes), not messages.
+const UNSHOWN_TYPES: [&str; 8] = [
     "io.element.call.",
     "org.matrix.msc4143.",
     "org.matrix.msc3401.call",
@@ -277,6 +279,7 @@ const UNSHOWN_TYPES: [&str; 7] = [
     "m.call.",
     "com.beeper.message_send_status",
     "fi.mau.dummy.",
+    "net.nordeck.",
 ];
 
 /// What a timeline shows: what the SDK shows by default, and also messages of a type it doesn't
@@ -417,6 +420,9 @@ impl MatrixNetwork {
                 }
             },
         );
+
+        // Widget events of every room the sync covers, for the chats' Extensions.
+        widgets::keep_live(&client);
 
         let (chats_tx, chats) = watch::channel(None);
         let (spaces_tx, spaces) = watch::channel(None);

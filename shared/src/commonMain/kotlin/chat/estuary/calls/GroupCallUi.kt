@@ -200,9 +200,8 @@ private fun Person(
         leadingContent = {
             InitialsAvatar(name = name, id = id, size = 40.dp, avatarUrl = avatarUrl, accountId = accountId)
         },
-        headlineContent = { Text(name) },
         supportingContent = status?.let { { Text(it) } },
         trailingContent = action?.let { label -> { TextButton(onClick = onAction) { Text(label) } } },
         modifier = Modifier.padding(horizontal = 8.dp),
-    )
+    ) { Text(name) }
 }

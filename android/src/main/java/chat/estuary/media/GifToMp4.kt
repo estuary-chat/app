@@ -175,10 +175,10 @@ object GifToMp4 {
             val first = firstFrame ?: return null
             return Converted(width, height, frames * 1000L / FPS, first)
         } finally {
-            runCatching { codec.stop() }
+            val _ = runCatching { codec.stop() }
             codec.release()
-            if (muxing) runCatching { muxer.stop() }
-            runCatching { muxer.release() }
+            if (muxing) { val _ = runCatching { muxer.stop() } }
+            val _ = runCatching { muxer.release() }
         }
     }
 

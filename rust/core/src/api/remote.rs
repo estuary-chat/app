@@ -74,6 +74,11 @@ estuary_base::__uniffi_remote_StatusViewer!();
 estuary_base::__uniffi_remote_StatusAuthor!();
 estuary_base::__uniffi_remote_StatusAudience!();
 estuary_base::__uniffi_remote_ChannelDetails!();
+// Room widgets ("extensions").
+estuary_base::__uniffi_remote_WidgetKind!();
+estuary_base::__uniffi_remote_RoomWidget!();
+estuary_base::__uniffi_remote_IntegrationPolicy!();
+estuary_base::__uniffi_remote_WidgetClient!();
 estuary_base::__uniffi_remote_OpenedWhatsAppLink!();
 estuary_base::__uniffi_remote_IncomingCall!();
 estuary_base::__uniffi_remote_CallConnection!();

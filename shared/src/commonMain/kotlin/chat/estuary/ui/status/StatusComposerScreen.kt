@@ -143,7 +143,7 @@ fun StatusComposerScreen(accountId: String, onBack: () -> Unit) {
             MediaPicture(uri, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         } else {
             val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
             Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 val style = statusTextStyle(STATUS_FONTS[font % STATUS_FONTS.size])
                     .copy(color = Color.White, fontSize = if (text.length > 120) 22.sp else 30.sp, textAlign = TextAlign.Center)

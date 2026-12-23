@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.InputDevice
 import androidx.compose.runtime.mutableStateOf
 import chat.estuary.resources.event_no_app
@@ -55,14 +56,21 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
     val foreground: Context get() = resumed.get() ?: app
 
     // What's connected now, as snapshot state: screens read it in composition and follow it.
-    private val pointer = mutableStateOf(false)
+    private val externalPointer = mutableStateOf(false)
+    private val otherPointer = mutableStateOf(false)
+    private val desktopScreen = mutableStateOf(false)
     private val keyboard = mutableStateOf(false)
 
     /**
-     * A mouse or touchpad (DeX, Smart Connect, desktop windowing on a monitor; injected ones count,
-     * as Smart Connect's from a PC are): the desktop's UI.
+     * The desktop's UI: a mouse or touchpad plugged in or paired (USB, Bluetooth: DeX, desktop
+     * windowing on a monitor, a mouse on the phone), or any pointer while the app is on a desktop
+     * screen (Samsung DeX, or a display other than the phone's own: Smart Connect, whose pointer
+     * from a PC is a virtual device). Phones carry built-in "mice" of their own (Samsung's
+     * `sec_touchpad` for DeX's touchpad mode, virtual ones apps make): counted alone, they gave
+     * some phones the desktop's UI, rail and all.
      */
-    override val mouseAndKeyboard: Boolean get() = pointer.value
+    override val mouseAndKeyboard: Boolean
+        get() = externalPointer.value || (otherPointer.value && desktopScreen.value)
 
     /** A hardware keyboard, as the system sees it (its configuration's keyboard, not hidden). */
     override val hardwareKeyboard: Boolean get() = keyboard.value
@@ -70,14 +78,38 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
     override val touch: Boolean get() = true
 
     private fun findPointer() {
-        pointer.value = InputDevice.getDeviceIds().any { id ->
-            val device = InputDevice.getDevice(id) ?: return@any false
-            // Not a pen or a touch screen that also reports itself as a mouse.
-            val pointing = device.supportsSource(InputDevice.SOURCE_MOUSE) || device.supportsSource(InputDevice.SOURCE_TOUCHPAD) ||
-                device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE)
-            pointing && !device.supportsSource(InputDevice.SOURCE_STYLUS) && !device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)
+        var external = false
+        var other = false
+        for (id in InputDevice.getDeviceIds()) {
+            val device = InputDevice.getDevice(id) ?: continue
+            // A mouse or a touchpad that moves a pointer (both report SOURCE_MOUSE; a touchpad alone
+            // is a gesture pad, as on game controllers); not a pen, a touch screen or a controller
+            // that also reports itself as one.
+            val pointing = device.isEnabled && device.supportsSource(InputDevice.SOURCE_MOUSE) &&
+                !device.supportsSource(InputDevice.SOURCE_STYLUS) && !device.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+                !device.supportsSource(InputDevice.SOURCE_GAMEPAD) && !device.supportsSource(InputDevice.SOURCE_JOYSTICK)
+            if (!pointing) continue
+            if (device.isExternal) external = true else other = true
         }
+        externalPointer.value = external
+        otherPointer.value = other
     }
+
+    /**
+     * Whether [activity] is on a desktop screen: Samsung DeX (its own flag in the configuration),
+     * or a display other than the built-in one (Smart Connect, Ready For, DeX on a monitor,
+     * Android's connected displays). Called as it resumes and when its configuration changes.
+     */
+    fun screenChanged(activity: Activity) {
+        desktopScreen.value = samsungDex(activity.resources.configuration) ||
+            (activity.display?.displayId ?: Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY
+    }
+
+    /** Samsung's way to tell DeX is on: fields its Configuration has, read by reflection. */
+    private fun samsungDex(config: Configuration): Boolean = runCatching {
+        val type = Configuration::class.java
+        type.getField("semDesktopModeEnabled").getInt(config) == type.getField("SEM_DESKTOP_MODE_ENABLED").getInt(null)
+    }.getOrDefault(false)
 
     private fun readKeyboard(config: Configuration) {
         keyboard.value = config.keyboard == Configuration.KEYBOARD_QWERTY &&
@@ -115,6 +147,7 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 resumed = WeakReference(activity)
+                screenChanged(activity)
             }
 
             override fun onActivityPaused(activity: Activity) {
@@ -298,7 +331,7 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
     }
 
     override fun dial(number: String) {
-        runCatching { startOverApp(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number)))) }
+        val _ = runCatching { startOverApp(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number)))) }
     }
 
     override fun addToContacts(name: String, phones: List<String>) {
@@ -308,7 +341,7 @@ class AndroidPlatform(private val app: Application, private val scope: Coroutine
         phones.getOrNull(0)?.let { intent.putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, it) }
         phones.getOrNull(1)?.let { intent.putExtra(android.provider.ContactsContract.Intents.Insert.SECONDARY_PHONE, it) }
         phones.getOrNull(2)?.let { intent.putExtra(android.provider.ContactsContract.Intents.Insert.TERTIARY_PHONE, it) }
-        runCatching { startOverApp(intent) }
+        val _ = runCatching { startOverApp(intent) }
     }
 
     override fun addToCalendar(title: String, startMs: Long, endMs: Long?, place: String?, details: String?) {

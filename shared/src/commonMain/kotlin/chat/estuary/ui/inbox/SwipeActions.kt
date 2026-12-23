@@ -169,7 +169,7 @@ fun runSwipeAction(
         SwipeAction.Archive -> onSetLowPriority(chat, !chat.isLowPriority)
         SwipeAction.Pin -> onSetFavourite(chat, !chat.isFavourite)
         SwipeAction.ReadUnread -> app.appScope.launch {
-            runCatching {
+            val _ = runCatching {
                 val core = app.core.get()
                 if (chat.isMarkedUnread || chat.unreadCount > 0u) {
                     core.setMarkedUnread(chat.chat, false)
@@ -186,7 +186,7 @@ fun runSwipeAction(
             }
         }
         SwipeAction.Mute -> app.appScope.launch {
-            runCatching {
+            val _ = runCatching {
                 val core = app.core.get()
                 core.setMuted(chat.chat, !core.isMuted(chat.chat))
             }

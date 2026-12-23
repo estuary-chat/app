@@ -40,6 +40,8 @@ interface Platform {
 
     val horizontalResizeCursor: PointerIcon get() = PointerIcon.Default
 
+    val verticalResizeCursor: PointerIcon get() = PointerIcon.Default
+
     /**
      * The app can find where this device is by itself ([locate]): the desktop (Windows' location
      * service). Android's screens ask for the permission and the fix themselves.

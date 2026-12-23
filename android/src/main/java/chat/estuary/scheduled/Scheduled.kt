@@ -33,7 +33,7 @@ class AlarmWakeups(private val context: Context) : Wakeups {
     override val exact: Boolean get() = alarms?.canScheduleExactAlarms() == true
 
     override fun requestExact() {
-        runCatching {
+        val _ = runCatching {
             context.startActivity(
                 Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:${context.packageName}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

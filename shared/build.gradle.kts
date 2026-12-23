@@ -75,6 +75,8 @@ kotlin {
             implementation(libs.androidx.activity.compose)
             // Sign-in pages in a Custom Tab (Platform.openSignInPage).
             implementation(libs.androidx.browser)
+            // Room widgets' web view (widgets/WidgetPage.android.kt).
+            implementation(libs.androidx.webkit)
         }
         jvmTest.dependencies {
             implementation(libs.junit)

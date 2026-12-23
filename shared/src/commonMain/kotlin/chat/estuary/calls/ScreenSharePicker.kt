@@ -75,7 +75,6 @@ fun ScreenSharePicker(sources: List<ScreenShareSource>, onPick: (ScreenShareSour
 @Composable
 private fun Source(label: String, screen: Boolean, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingContent = if (screen) {
             { Icon(painterResource(Res.drawable.ic_screen_share), contentDescription = null) }
         } else {
@@ -83,5 +82,5 @@ private fun Source(label: String, screen: Boolean, onClick: () -> Unit) {
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick),
-    )
+    ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }

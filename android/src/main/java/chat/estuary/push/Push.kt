@@ -167,7 +167,7 @@ object Push {
     }
 
     private fun CoroutineScope.launchSync(app: EstuaryApplication, before: suspend () -> Unit = {}) = launch {
-        runCatching { before() }
+        val _ = runCatching { before() }
         runCatching { sync(app) }.onFailure { Log.w(TAG, "cannot set up push", it) }
     }
 
@@ -188,7 +188,7 @@ object Push {
         if (stored(app).getString(KEY_FIREBASE_TOKEN, null) == null) return
         stored(app).edit().remove(KEY_FIREBASE_TOKEN).apply()
         if (FirebaseApp.getApps(app).isEmpty()) return
-        runCatching {
+        val _ = runCatching {
             FirebaseMessaging.getInstance().isAutoInitEnabled = false
             FirebaseMessaging.getInstance().deleteToken()
         }
@@ -207,7 +207,7 @@ object Push {
     private fun unregisterUnifiedPush(app: EstuaryApplication) {
         if (stored(app).getString(KEY_ENDPOINT, null) == null && UnifiedPush.getAckDistributor(app) == null) return
         stored(app).edit().remove(KEY_ENDPOINT).remove(KEY_GATEWAY).apply()
-        runCatching { UnifiedPush.unregister(app) }
+        val _ = runCatching { UnifiedPush.unregister(app) }
     }
 
     /**

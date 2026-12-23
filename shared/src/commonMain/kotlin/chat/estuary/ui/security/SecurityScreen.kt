@@ -321,7 +321,7 @@ private fun ResetAuth(auth: IdentityResetAuth, busy: Boolean, viewModel: Securit
             Text(stringResource(Res.string.security_reset_approve), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             OutlinedButton(
                 onClick = {
-                    runCatching { uriHandler.openUri(auth.url) }
+                    val _ = runCatching { uriHandler.openUri(auth.url) }
                 },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(52.dp),

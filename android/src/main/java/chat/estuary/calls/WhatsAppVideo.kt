@@ -151,7 +151,7 @@ internal class WhatsAppVideo(
     fun stopCamera() {
         val camera = capturer ?: return
         capturer = null
-        runCatching { camera.stopCapture() }
+        val _ = runCatching { camera.stopCapture() }
         camera.dispose()
         cameraHelper?.dispose()
         cameraHelper = null
@@ -214,11 +214,11 @@ internal class WhatsAppVideo(
         val capturer = screen ?: return
         screen = null
         main.removeCallbacks(repeatScreen)
-        runCatching { capturer.stopCapture() }
+        val _ = runCatching { capturer.stopCapture() }
         capturer.dispose()
         screenHelper?.dispose()
         screenHelper = null
-        screenService?.let { runCatching { context.unbindService(it) } }
+        screenService?.let { val _ = runCatching { context.unbindService(it) } }
         screenService = null
         encoder.stop()
         encoder.screen = false
@@ -252,7 +252,7 @@ internal class WhatsAppVideo(
             .onFailure { Log.w(TAG, "cannot start the screen capture service", it) }
             .isSuccess
         if (!started) {
-            runCatching { context.unbindService(bound) }
+            val _ = runCatching { context.unbindService(bound) }
             return null
         }
         return bound
@@ -423,7 +423,7 @@ private class H264Encoder(
 
     fun requestKeyframe() {
         handler.post {
-            runCatching {
+            val _ = runCatching {
                 codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
             }
         }
@@ -484,7 +484,7 @@ private class H264Encoder(
 
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (codec !== this@H264Encoder.codec) return
-                    runCatching {
+                    val _ = runCatching {
                         codec.getOutputBuffer(index)?.let { buffer -> deliver(buffer, info) }
                         codec.releaseOutputBuffer(index, false)
                     }
@@ -577,7 +577,7 @@ private class H264Encoder(
             val now = SystemClock.elapsedRealtime()
             if (now - lastDropKeyframeMs >= KEYFRAME_AFTER_DROP_MS) {
                 lastDropKeyframeMs = now
-                runCatching {
+                val _ = runCatching {
                     codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
                 }
             }
@@ -587,7 +587,7 @@ private class H264Encoder(
     private fun releaseCodec() {
         val codec = codec ?: return
         this.codec = null
-        runCatching { codec.stop() }
+        val _ = runCatching { codec.stop() }
         codec.release()
         egl?.releaseSurface()
         input?.release()
@@ -686,7 +686,7 @@ private class H264Decoder(
             if (status != VideoCodecStatus.OK) {
                 Log.w(TAG, "decoding failed: $status")
                 if (status == VideoCodecStatus.ERROR || status == VideoCodecStatus.FALLBACK_SOFTWARE) {
-                    runCatching { decoder.release() }
+                    val _ = runCatching { decoder.release() }
                     this.decoder = null
                 }
                 needKeyframe = true
@@ -714,7 +714,7 @@ private class H264Decoder(
         val status = created.initDecode(VideoDecoder.Settings(1, 480, 640)) { frame, _, _ -> show(frame) }
         if (status != VideoCodecStatus.OK) {
             Log.w(TAG, "cannot start the decoder: $status")
-            runCatching { created.release() }
+            val _ = runCatching { created.release() }
             return null
         }
         Log.i(TAG, "decoding with ${created.implementationName}")
@@ -725,7 +725,7 @@ private class H264Decoder(
     fun release() {
         released = true
         handler.post {
-            runCatching { decoder?.release() }
+            val _ = runCatching { decoder?.release() }
             decoder = null
         }
         thread.quitSafely()

@@ -109,7 +109,7 @@ internal class DesktopNotifications(
                 return@launch
             }
             // One per chat: the chat's latest replaces the one before.
-            toast.target?.let { target -> shown.put(target.chat, handle)?.let { runCatching { it.dismiss() } } }
+            toast.target?.let { target -> shown.put(target.chat, handle)?.let { val _ = runCatching { it.dismiss() } } }
         }
     }
 
@@ -149,7 +149,7 @@ internal class DesktopNotifications(
 
     override fun cancelUnlessBubbled(target: ChatTarget) {
         unread.update { chats -> chats.filter { it.chat != target.chat } }
-        shown.remove(target.chat)?.let { handle -> scope.launch(ioDispatcher) { runCatching { handle.dismiss() } } }
+        shown.remove(target.chat)?.let { handle -> scope.launch(ioDispatcher) { val _ = runCatching { handle.dismiss() } } }
     }
 
     // Notifications from an earlier run aren't followed (they open the window, nothing more).

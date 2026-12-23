@@ -183,8 +183,7 @@ jobs:
     timeout-minutes: 180
     env:
       # The CI image. The "Build CI image" workflow (or ci/build-image.sh) says which tag to put here.
-      # Images made before the repository was renamed (android → app) keep the old package name.
-      BUILD_IMAGE: ghcr.io/estuary-chat/android/estuary-build:2026.12.11
+      BUILD_IMAGE: ghcr.io/estuary-chat/app/estuary-build:2026.12.23
       # The release key's certificate; a build signed with anything else is refused.
       EXPECTED_CERT_SHA256: dc32f0cb19a767af7dcdbd868034bff61a3a7a2943564f9987a689129807678d
     steps:
@@ -333,7 +332,8 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-21 main" \
             | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update
-          sudo apt-get install --yes rpm libegl1 libgl1 libasound2-dev pkg-config libclang-dev clang-21 libglib2.0-dev
+          # libwebkit2gtk-4.1-dev: the web view for room widgets (rust/crates/webview, WebKitGTK).
+          sudo apt-get install --yes rpm libegl1 libgl1 libasound2-dev pkg-config libclang-dev clang-21 libglib2.0-dev libwebkit2gtk-4.1-dev
           clang++-21 --version
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
 

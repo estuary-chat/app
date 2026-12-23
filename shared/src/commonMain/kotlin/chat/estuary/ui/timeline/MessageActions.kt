@@ -306,7 +306,7 @@ fun MessageActionsSheet(
     var reaction by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    if (keys) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    if (keys) LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
     val onKey = { event: KeyEvent ->
         val firstRow = if (actions.isNotEmpty()) 0 else REACTIONS
         when (event.key) {

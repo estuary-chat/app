@@ -142,6 +142,12 @@ class DesktopMediaTools(private val outgoing: File) : MediaTools {
 
     override suspend fun videoFrame(uri: String): ImageBitmap? = null
 
+    override suspend fun pictureSize(uri: String): Pair<Int, Int>? = withContext(Dispatchers.IO) {
+        runCatching {
+            Codec.makeFromData(Data.makeFromBytes(fileOf(uri).readBytes())).let { it.width to it.height }
+        }.getOrNull()
+    }
+
     /** [image] at most [longEdge] pixels on its long side. */
     private fun scaled(image: Image, longEdge: Int): Image {
         val side = maxOf(image.width, image.height)

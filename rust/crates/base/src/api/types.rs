@@ -1939,3 +1939,57 @@ pub struct ChannelDetails {
     pub following: bool,
     pub muted: bool,
 }
+
+/// What kind of room widget ("extension") it is, for how the app opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
+pub enum WidgetKind {
+    /// A web page the app shows (with the widget API).
+    Custom,
+    /// A Jitsi meeting: opened in Jitsi Meet or the browser ([`RoomWidget::external_url`]).
+    Jitsi,
+    /// An Element Call widget: the app joins those calls itself, so it isn't listed.
+    Call,
+}
+
+/// A widget in a Matrix room (shown as an "extension"), from the room's
+/// `im.vector.modular.widgets` (or `m.widget`) state.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct RoomWidget {
+    /// The widget's id (its state key).
+    pub id: String,
+    pub name: Option<String>,
+    pub kind: WidgetKind,
+    /// The widget's `type` as sent (`m.custom`, `m.etherpad`, `jitsi`…).
+    pub widget_type: String,
+    /// The URL as stored, placeholders (`$matrix_user_id`…) and all: its host is what the app
+    /// shows as where the widget comes from.
+    pub url: String,
+    /// Who added (or last changed) it.
+    pub sender_id: Option<String>,
+    /// For Jitsi: the meeting's own page.
+    pub external_url: Option<String>,
+    /// For a widget of Element's integration manager: the manager (its host), where the user is
+    /// signed in, once they agree, for it to work.
+    pub integration_manager: Option<String>,
+}
+
+/// A policy of an integration manager the user accepts by signing in there.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct IntegrationPolicy {
+    pub name: String,
+    pub url: String,
+}
+
+/// What the app tells a widget about itself (the URL's `$org.matrix.msc2873.*` placeholders) and
+/// where its page is hosted (`parentUrl`, which widgets post their messages to).
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct WidgetClient {
+    /// `chat.estuary.android`, `chat.estuary.desktop`.
+    pub client_id: String,
+    /// `light` or `dark`.
+    pub theme: String,
+    /// A language tag (`en-GB`).
+    pub language: String,
+    /// The page that holds the widget's frame.
+    pub parent_url: String,
+}

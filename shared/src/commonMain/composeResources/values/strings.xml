@@ -380,6 +380,10 @@
     <string name="appearance_navigation">Navigation</string>
     <string name="appearance_tab_labels">Tab labels</string>
     <string name="appearance_tab_labels_summary">Names under the tab icons</string>
+    <string name="appearance_auto_hide_rail">Hide the tab bar</string>
+    <string name="appearance_auto_hide_rail_summary">The bar of tabs down the left hides. Move the pointer to the window's left edge to bring it back</string>
+    <string name="rail_auto_hide">Hide the tab bar</string>
+    <string name="rail_keep">Keep the tab bar shown</string>
     <string name="appearance_preview_name">Alex</string>
     <string name="appearance_preview_theirs">Running late, start without me!</string>
     <string name="appearance_preview_mine">No worries, see you soon</string>

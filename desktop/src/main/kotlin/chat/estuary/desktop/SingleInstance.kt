@@ -51,7 +51,10 @@ internal object SingleInstance {
         val token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val partial = File(portFile.path + ".partial")
         partial.writeText("${server.localPort} $token")
-        partial.renameTo(portFile) || run { portFile.delete(); partial.renameTo(portFile) }
+        if (!partial.renameTo(portFile)) {
+            portFile.delete()
+            partial.renameTo(portFile)
+        }
         Thread({
             while (!server.isClosed) {
                 val socket = runCatching { server.accept() }.getOrNull() ?: continue

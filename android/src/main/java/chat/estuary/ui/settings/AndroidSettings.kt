@@ -100,7 +100,7 @@ class AndroidSettings(private val app: EstuaryApplication) : PlatformSettings {
             headlineContent = { Text(stringResource(Res.string.prefs_calls_full_screen)) },
             supportingContent = { Text(stringResource(Res.string.prefs_calls_full_screen_summary)) },
             modifier = Modifier.clickable {
-                runCatching {
+                val _ = runCatching {
                     context.startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
@@ -157,7 +157,7 @@ class AndroidSettings(private val app: EstuaryApplication) : PlatformSettings {
                 confirmButton = {
                     TextButton(onClick = {
                         explainNoScreenLock = false
-                        runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                        val _ = runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
                     }) { Text(stringResource(Res.string.app_lock_open_settings)) }
                 },
                 dismissButton = {

@@ -210,7 +210,7 @@ private fun AddToListSheet(chat: ChatRef, onDismiss: () -> Unit) {
                 )
                 else -> shown.forEach { list ->
                     val inIt = chat.id in list.chatIds
-                    val toggle = {
+                    val toggle: () -> Unit = {
                         scope.launch {
                             try {
                                 app.core.get().setInChatList(chat, list.id, !inIt)

@@ -8,6 +8,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -18,7 +19,8 @@ import javax.inject.Inject
 
 /**
  * Builds a crate of the Cargo workspace for this computer (no cross-compiling) and copies its
- * shared library ([libraryFileName], see [hostLibraryFileName]) to [outputDir].
+ * shared library ([libraryFileName], see [hostLibraryFileName]) and/or a program of it
+ * ([binaryName]) to [outputDir].
  *
  * Its own target directory ([HOST_TARGET_DIR]) keeps it from waiting on the Android builds.
  */
@@ -50,9 +52,15 @@ abstract class CargoHostBuildTask @Inject constructor(
     @get:Input
     abstract val locked: Property<Boolean>
 
-    /** The shared library cargo writes, e.g. `estuary_core.dll`. */
+    /** The shared library cargo writes, e.g. `estuary_core.dll`; none if unset. */
     @get:Input
+    @get:Optional
     abstract val libraryFileName: Property<String>
+
+    /** A program of the crate to build too, e.g. `estuary-webview-host` (`.exe` added on Windows). */
+    @get:Input
+    @get:Optional
+    abstract val binaryName: Property<String>
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -63,24 +71,33 @@ abstract class CargoHostBuildTask @Inject constructor(
         execOperations.exec {
             useCargo(cargoExecutable.get(), workspace, HOST_TARGET_DIR)
             workingDir = workspace
-            args("build", "--package", cargoPackage.get(), "--lib", "--profile", cargoProfile.get())
+            args("build", "--package", cargoPackage.get(), "--profile", cargoProfile.get())
+            if (libraryFileName.isPresent) args("--lib")
+            if (binaryName.isPresent) args("--bin", binaryName.get())
             if (locked.get()) args("--locked")
         }
 
         // Cargo names the dev profile's directory `debug`; every other profile's after itself.
         val profileDir = cargoProfile.get().let { if (it == "dev") "debug" else it }
-        val built = workspace.resolve(HOST_TARGET_DIR).resolve(profileDir).resolve(libraryFileName.get())
-        if (!built.isFile) throw GradleException("cargo didn't produce $built")
+        val windows = System.getProperty("os.name").orEmpty().startsWith("Windows")
+        val files = listOfNotNull(
+            libraryFileName.orNull,
+            binaryName.orNull?.let { if (windows) "$it.exe" else it },
+        )
+        if (files.isEmpty()) throw GradleException("$name builds nothing: set libraryFileName or binaryName")
+        val built = files.map { workspace.resolve(HOST_TARGET_DIR).resolve(profileDir).resolve(it) }
+        built.firstOrNull { !it.isFile }?.let { throw GradleException("cargo didn't produce $it") }
         val outDir = outputDir.get().asFile
-        val target = outDir.resolve(built.name)
         outDir.deleteRecursively()
-        // Windows keeps a loaded library locked: a desktop app started from here still runs.
-        if (target.exists()) {
+        // Windows keeps a loaded library, and a running program, locked: a desktop app started
+        // from here still runs.
+        built.map { outDir.resolve(it.name) }.firstOrNull { it.exists() }?.let { target ->
             throw GradleException(
                 "$target is in use: quit the running Estuary desktop app (its tray icon's menu › Quit) and build again",
             )
         }
         outDir.mkdirs()
-        built.copyTo(target)
+        // Programs stay runnable (Linux).
+        built.forEach { file -> file.copyTo(outDir.resolve(file.name)).setExecutable(file.canExecute()) }
     }
 }

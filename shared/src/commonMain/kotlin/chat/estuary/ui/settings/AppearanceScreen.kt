@@ -243,6 +243,14 @@ fun AppearanceScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     checked = appearance.tabLabels,
                     onChange = { on -> store.update { it.copy(tabLabels = on) } },
                 )
+                if (LocalApp.current.platform.mouseAndKeyboard) {
+                    Toggle(
+                        title = stringResource(Res.string.appearance_auto_hide_rail),
+                        summary = stringResource(Res.string.appearance_auto_hide_rail_summary),
+                        checked = appearance.autoHideRail,
+                        onChange = { on -> store.update { it.copy(autoHideRail = on) } },
+                    )
+                }
             }
         }
     }

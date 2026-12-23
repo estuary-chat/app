@@ -29,7 +29,7 @@ internal fun FrameWindowScope.WindowFrameColors() {
         if (!DesktopPaths.isWindows) return@LaunchedEffect
         // The native window has to exist first.
         while (!window.isDisplayable) delay(16)
-        runCatching { WindowsTitleBar.paint(window.windowHandle, caption, text) }
+        val _ = runCatching { WindowsTitleBar.paint(window.windowHandle, caption, text) }
     }
 }
 

@@ -59,7 +59,7 @@ class DesktopVoiceRecorder(private val outgoing: File) : VoiceRecorder {
         while (recording) {
             val read = input.read(chunk, 0, chunk.size)
             if (read <= 0) continue
-            runCatching { encoder.write(chunk.copyOf(read)) }
+            val _ = runCatching { encoder.write(chunk.copyOf(read)) }
             for (i in 0 until read - 1 step 2) {
                 val sample = (chunk[i].toInt() and 0xFF) or (chunk[i + 1].toInt() shl 8)
                 peak = maxOf(peak, abs(sample.toShort().toInt()))
@@ -92,7 +92,7 @@ class DesktopVoiceRecorder(private val outgoing: File) : VoiceRecorder {
     override fun cancel() {
         val input = line ?: return
         finishCapture(input)
-        writer?.let { runCatching { it.finish() }; it.close() }
+        writer?.let { val _ = runCatching { it.finish() }; it.close() }
         file?.delete()
         writer = null
         file = null

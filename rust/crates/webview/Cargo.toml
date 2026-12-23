@@ -1,0 +1,44 @@
+[package]
+name = "estuary-webview"
+version = "0.9.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The desktop app's web view for room widgets: the system's own engine (WebView2, WKWebView, WebKitGTK) through wry, placed in the app's window. On Windows and Linux a helper program of its own (estuary-webview-host), on macOS a library the app loads; either way only when a widget opens, so a computer without the engine still starts the app."
+
+[lib]
+name = "estuary_webview"
+# cdylib: the macOS app loads it (JNA); rlib: the helper program is built on it.
+crate-type = ["cdylib", "rlib"]
+
+# Windows and Linux: the app runs this and talks to it over its standard input and output.
+[[bin]]
+name = "estuary-webview-host"
+path = "src/main.rs"
+
+# Every dependency is pinned exactly, at the version wry itself resolves (nothing compiled twice).
+[dependencies]
+# Tauri's web view layer (Apache-2.0 OR MIT): one interface over WebView2, WKWebView and WebKitGTK.
+wry = { version = "=0.58.2" }
+# The helper's commands and events, one JSON object a line.
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# The helper's window thread: COM, a message loop and a message-only window to post work to, the
+# app window's DPI awareness (MIT OR Apache-2.0).
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The window's content view (MIT).
+objc2 = "=0.6.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# WebKitGTK needs GTK running on one thread (MIT).
+gtk = "=0.19.0"

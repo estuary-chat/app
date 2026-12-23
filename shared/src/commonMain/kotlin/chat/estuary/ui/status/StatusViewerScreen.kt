@@ -186,12 +186,12 @@ fun StatusViewerScreen(accountId: String, authorId: String, onBack: () -> Unit) 
     LaunchedEffect(update?.id) {
         val shown = update ?: return@LaunchedEffect
         if (!shown.isOwn && !shown.seen) {
-            runCatching { app.core.get().whatsappMarkStatusSeen(shown.accountId, shown.authorId, shown.id) }
+            val _ = runCatching { app.core.get().whatsappMarkStatusSeen(shown.accountId, shown.authorId, shown.id) }
         }
     }
 
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { val _ = runCatching { focus.requestFocus() } }
     Box(
         Modifier
             .fillMaxSize()

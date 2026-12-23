@@ -50,6 +50,9 @@ interface MediaTools {
 
     /** A video's first frame, small, for previews; `null` where it can't be read. */
     suspend fun videoFrame(uri: String): ImageBitmap?
+
+    /** A picture's width and height as stored (headers only, nothing decoded); `null` if unreadable. */
+    suspend fun pictureSize(uri: String): Pair<Int, Int>?
 }
 
 /** A picture made by [MediaTools]: its file, width and height. */

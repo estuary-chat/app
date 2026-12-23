@@ -14,6 +14,10 @@ local.properties
 # Native libraries copied in by hand (the Gradle build writes them under build/)
 /android/src/main/jniLibs/
 
+# The Java VM's crash reports (they list the machine, its user and some environment variables)
+hs_err_pid*.log
+replay_pid*.log
+
 # Android Studio / IntelliJ (keep shared code style and run configs, drop per-user state)
 .idea/
 

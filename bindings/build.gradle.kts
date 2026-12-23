@@ -57,6 +57,31 @@ val cargoHostReleaseBuild = tasks.register<CargoHostBuildTask>("cargoHostRelease
     outputDir.set(layout.buildDirectory.dir("rust/host-release"))
 }
 
+// The desktop's web view for room widgets (rust/crates/webview), next to the core and used only
+// when a widget opens (on Linux it needs WebKitGTK; without it the app still starts and opens
+// widgets in the browser): on Windows and Linux a helper program the app runs
+// (estuary-webview-host), on macOS a library it loads. Dev and release profiles, as the core.
+val webViewMac = System.getProperty("os.name").orEmpty().startsWith("Mac")
+fun CargoHostBuildTask.webView(profile: String, dir: String) {
+    group = "rust"
+    workspaceDir.set(rustWorkspace)
+    sources.from(rustSources)
+    cargoExecutable.set(rustCargo)
+    cargoPackage.set("estuary-webview")
+    cargoProfile.set(profile)
+    locked.set(true)
+    if (webViewMac) libraryFileName.set(hostLibraryFileName("estuary_webview")) else binaryName.set("estuary-webview-host")
+    outputDir.set(layout.buildDirectory.dir(dir))
+}
+val cargoWebViewBuild = tasks.register<CargoHostBuildTask>("cargoWebViewBuild") {
+    description = "Builds the desktop's web view for this computer."
+    webView("dev", "rust/webview")
+}
+val cargoWebViewReleaseBuild = tasks.register<CargoHostBuildTask>("cargoWebViewReleaseBuild") {
+    description = "Builds the desktop's web view for this computer, optimised."
+    webView("desktop-release", "rust/webview-release")
+}
+
 // Which build of the core the bindings are read from. Every build exports the same API (dev or
 // release, any platform), so they're the same bindings (checked byte for byte):
 // - by default the dev-profile core above (local builds and the desktop tests);

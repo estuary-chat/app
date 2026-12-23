@@ -730,7 +730,7 @@ private fun MarkUnreadOption(chat: ChatSummary, onDismiss: () -> Unit) {
         modifier = Modifier.clickable {
             onDismiss()
             app.appScope.launch {
-                runCatching {
+                val _ = runCatching {
                     val core = app.core.get()
                     if (unread) {
                         core.setMarkedUnread(chat.chat, false)

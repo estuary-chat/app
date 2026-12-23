@@ -28,6 +28,7 @@ mod whatsapp_video;
 mod whatsapp_extra;
 mod whatsapp_updates;
 mod whatsapp_link;
+mod widgets;
 
 use std::{
     path::PathBuf,

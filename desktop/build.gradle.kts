@@ -102,8 +102,14 @@ val releaseCore = providers.gradleProperty("estuary.desktopCore").map { it == "r
 val bundleCore = tasks.register<Sync>("bundleCore") {
     description = "Puts the Rust core for this computer among the desktop app's resources."
     dependsOn(if (releaseCore) ":bindings:cargoHostReleaseBuild" else ":bindings:cargoHostBuild")
+    dependsOn(if (releaseCore) ":bindings:cargoWebViewReleaseBuild" else ":bindings:cargoWebViewBuild")
     from(rootDir.resolve(if (releaseCore) "bindings/build/rust/host-release" else "bindings/build/rust/host")) {
         include("*.dll", "*.so", "*.dylib")
+    }
+    // The web view for room widgets, used only when one opens (EmbeddedWidgetPage.kt): the helper
+    // program (Windows, Linux) or the library (macOS).
+    from(rootDir.resolve(if (releaseCore) "bindings/build/rust/webview-release" else "bindings/build/rust/webview")) {
+        include("*.dylib", "estuary-webview-host", "estuary-webview-host.exe")
     }
     into(layout.buildDirectory.dir("app-resources/$hostOs"))
 }
@@ -261,7 +267,7 @@ tasks.register<MsixTask>("packageMsix") {
 }
 
 // Windows code signing when ESTUARY_SIGN_CERT names a certificate (WindowsSigning, buildSrc): the
-// launcher and the core in the app folder (which the MSIX is made from; the Store signs the MSIX
+// launcher, the core and the web view's helper in the app folder (which the MSIX is made from; the Store signs the MSIX
 // itself), and the MSI and EXE files. Compose's MSI and EXE tasks run jpackage on their own copy of
 // the app, with no step between, so the launcher inside those stays unsigned (and, from a JDK whose
 // jpackage templates are signed, with the stale certificate table WindowsPe describes; Windows
@@ -286,7 +292,8 @@ tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDi
         val launcher = File(app, "Estuary.exe")
         // Signed or not: the Store signs the MSIX's launcher, and refuses one with a stale table too.
         WindowsPe.dropStaleCertificateTable(launcher, logger)
-        val core = File(app, "app/resources").listFiles { file -> file.extension == "dll" }.orEmpty().toList()
+        // The core and the web view's helper program.
+        val core = File(app, "app/resources").listFiles { file -> file.extension == "dll" || file.extension == "exe" }.orEmpty().toList()
         WindowsSigning.sign(services.exec, logger, cert, timestamp, sdkBin, listOf(launcher) + core)
     }
 }
@@ -352,6 +359,10 @@ tasks.matching { it.name == "createDistributable" }.configureEach {
 
 // Runs from Gradle load the core that :bindings builds for this computer (for its tests too).
 tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
-    dependsOn(":bindings:cargoHostBuild")
-    systemProperty("jna.library.path", rootDir.resolve("bindings/build/rust/host").absolutePath)
+    dependsOn(":bindings:cargoHostBuild", ":bindings:cargoWebViewBuild")
+    systemProperty(
+        "jna.library.path",
+        listOf("bindings/build/rust/host", "bindings/build/rust/webview")
+            .joinToString(File.pathSeparator) { rootDir.resolve(it).absolutePath },
+    )
 }

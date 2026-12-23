@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Room widgets, shown as "Extensions". -->
+<resources>
+    <string name="ext_title">Extensions</string>
+    <string name="ext_count">%1$d extensions</string>
+    <string name="ext_hide_chip">Hide the extensions bar</string>
+    <string name="ext_show_chip">Show above messages</string>
+    <string name="ext_move_up">Move above the messages</string>
+    <string name="ext_move_down">Move to the bottom</string>
+    <string name="ext_move_side">Move beside the messages</string>
+    <string name="ext_full_screen">Full screen</string>
+    <string name="ext_leave_full_screen">Leave full screen</string>
+    <string name="ext_more">More options</string>
+    <string name="ext_reload">Reload</string>
+    <string name="ext_open_browser">Open in browser</string>
+    <string name="ext_reset_permissions">Ask for permissions again</string>
+    <string name="ext_close">Close extension</string>
+    <string name="ext_resize">Resize</string>
+    <string name="ext_opens_jitsi">Opens in Jitsi Meet</string>
+    <string name="ext_opening">Opening…</string>
+    <string name="ext_failed">Couldn't open it: %1$s</string>
+    <string name="ext_retry">Try again</string>
+    <string name="ext_integration_title">Sign in to Element's integrations?</string>
+    <string name="ext_integration_body">%1$s comes from %2$s, Element's integration manager, and works only once you're signed in there. Estuary signs you in with your Matrix ID, which %2$s then knows, and you accept its terms:</string>
+    <string name="ext_integration_sign_in">Sign in</string>
+    <string name="ext_integration_not_now">Not now</string>
+    <string name="ext_refused_title">%1$s can't be shown here</string>
+    <string name="ext_refused_body">The site doesn't let other apps show it inside them. You can open it in your browser instead.</string>
+    <string name="ext_refused_anyway">Show here anyway</string>
+    <string name="ext_unnamed">Extension</string>
+    <string name="ext_section_summary">Web pages added to this room</string>
+
+    <string name="ext_consent_title">Open %1$s?</string>
+    <string name="ext_consent_body">It's a web page from %1$s, added to this room by %2$s. Opening it gives that site your Matrix ID, name and picture, and this room's ID.</string>
+    <string name="ext_consent_body_unknown">It's a web page from %1$s. Opening it gives that site your Matrix ID, name and picture, and this room's ID.</string>
+    <string name="ext_open">Open</string>
+
+    <string name="ext_caps_title">%1$s asks to</string>
+    <string name="ext_caps_more_title">%1$s asks for more. Allowed, it starts again with them: it would also</string>
+    <string name="ext_caps_note">What it reads and sends goes through %1$s. You can change this later from its menu.</string>
+    <string name="ext_caps_reads_messages">It would see messages as you see them, decrypted.</string>
+    <string name="ext_caps_allow">Allow selected</string>
+    <string name="ext_caps_deny">Deny all</string>
+    <string name="ext_cap_read">Read %1$s</string>
+    <string name="ext_cap_send">Send %1$s as you</string>
+    <string name="ext_cap_read_state">See the room's %1$s</string>
+    <string name="ext_cap_send_state">Change the room's %1$s</string>
+    <string name="ext_cap_read_to_device">Receive %1$s sent to your devices</string>
+    <string name="ext_cap_send_to_device">Send %1$s straight to devices</string>
+    <string name="ext_cap_schedule">Schedule messages as you</string>
+    <string name="ext_cap_download">Download files shared in this room</string>
+    <string name="ext_cap_calls">Take part in calls in this room</string>
+
+    <string name="ext_subject_messages">messages</string>
+    <string name="ext_subject_text">text messages</string>
+    <string name="ext_subject_pictures">pictures</string>
+    <string name="ext_subject_videos">videos</string>
+    <string name="ext_subject_files">files</string>
+    <string name="ext_subject_audio">audio messages</string>
+    <string name="ext_subject_notices">notices</string>
+    <string name="ext_subject_reactions">reactions</string>
+    <string name="ext_subject_stickers">stickers</string>
+    <string name="ext_subject_deletions">deletions</string>
+    <string name="ext_subject_encrypted">encrypted messages</string>
+    <string name="ext_subject_members">members</string>
+    <string name="ext_subject_name">name</string>
+    <string name="ext_subject_topic">topic</string>
+    <string name="ext_subject_picture">picture</string>
+    <string name="ext_subject_permissions">permissions</string>
+    <string name="ext_subject_extensions">extensions</string>
+
+    <string name="ext_identity_title">Confirm who you are to %1$s?</string>
+    <string name="ext_identity_body">%1$s asks for a token that proves your Matrix ID to %2$s. It can't read or send messages with it.</string>
+    <string name="ext_identity_allow">Allow</string>
+    <string name="ext_identity_deny">Deny</string>
+
+    <string name="attach_extensions">Extensions</string>
+
+    <!-- Desktop, when the extension opens in the system browser. -->
+    <string name="ext_browser_opened">Opened in your browser</string>
+    <string name="ext_browser_closed">Closed in your browser</string>
+    <string name="ext_browser_open_again">Open again</string>
+    <!-- Shown on the page in the browser. -->
+    <string name="ext_browser_page_closed">This extension was closed in Estuary. You can close this tab.</string>
+    <string name="ext_browser_page_replaced">This extension is open in another tab.</string>
+
+    <!-- Adding and removing. -->
+    <string name="ext_add">Add extension</string>
+    <string name="ext_add_address">Web address</string>
+    <string name="ext_add_name">Name (optional)</string>
+    <string name="ext_add_hint">Any web page works. Pages made for Matrix widgets can also ask to read and send messages here; each person is asked before that.</string>
+    <string name="ext_add_button">Add</string>
+    <string name="ext_add_failed">Couldn't add it: %1$s</string>
+    <string name="ext_remove">Remove from this room</string>
+    <string name="ext_remove_confirm">Remove %1$s from this room? It goes for everyone in it.</string>
+    <string name="ext_remove_failed">Couldn't remove it: %1$s</string>
+</resources>

@@ -1,5 +1,7 @@
 package chat.estuary.ui.chatinfo
 
+import chat.estuary.widgets.ExtensionsInfoSection
+import chat.estuary.widgets.extensionRequests
 import chat.estuary.platform.epochMillis
 import chat.estuary.platform.localDayTimeText
 import chat.estuary.platform.rememberMediaPicker
@@ -263,6 +265,19 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                     Card(null) {
                         PeerVerificationRow(chat.accountId, peer) { nav.verifyUser(chat.accountId, peer, details.name) }
                     }
+                }
+            }
+            // Matrix rooms' extensions (widgets): each opens in the chat.
+            if (!details.isSpace && !whatsApp) {
+                item {
+                    ExtensionsInfoSection(
+                        chat,
+                        onRequest = { request ->
+                            extensionRequests.value = request
+                            nav.back()
+                        },
+                        card = { title, content -> Card(title) { content() } },
+                    )
                 }
             }
             if (details.isSpace) {

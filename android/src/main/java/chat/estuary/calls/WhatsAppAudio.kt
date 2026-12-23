@@ -112,7 +112,7 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
             if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(recorder.audioSessionId)?.let { add(it) }
             if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(recorder.audioSessionId)?.let { add(it) }
         }
-        effects.forEach { runCatching { it.enabled = true } }
+        effects.forEach { val _ = runCatching { it.enabled = true } }
         try {
             recorder.startRecording()
             val pcm = ShortArray(FRAME)
@@ -127,10 +127,10 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
                 if (muted) pcm.fill(0)
                 bytes.clear()
                 bytes.asShortBuffer().put(pcm)
-                runCatching { send(bytes.array().copyOf()) }
+                val _ = runCatching { send(bytes.array().copyOf()) }
             }
         } finally {
-            runCatching { recorder.stop() }
+            val _ = runCatching { recorder.stop() }
             recorder.release()
             effects.forEach { it.release() }
         }
@@ -188,10 +188,10 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
             }
         } finally {
             track?.let {
-                runCatching { it.stop() }
+                val _ = runCatching { it.stop() }
                 it.release()
             }
-            runCatching { decoder.stop() }
+            val _ = runCatching { decoder.stop() }
             decoder.release()
         }
     }
@@ -209,7 +209,7 @@ internal class WhatsAppAudio(private val send: (ByteArray) -> Unit) {
                 track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
             }
         } finally {
-            runCatching { track.stop() }
+            val _ = runCatching { track.stop() }
             track.release()
         }
     }

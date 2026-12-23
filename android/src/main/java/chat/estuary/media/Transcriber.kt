@@ -73,8 +73,8 @@ object Transcriber {
             val parts = mutableListOf<String>()
             fun finish(result: Transcript) {
                 if (!continuation.isActive) return
-                runCatching { recognizer.destroy() }
-                runCatching { audio.close() }
+                val _ = runCatching { recognizer.destroy() }
+                val _ = runCatching { audio.close() }
                 continuation.resume(result)
             }
             fun take(results: Bundle?) {
@@ -115,9 +115,9 @@ object Transcriber {
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                 .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, RATE)
             continuation.invokeOnCancellation {
-                runCatching { recognizer.cancel() }
-                runCatching { recognizer.destroy() }
-                runCatching { audio.close() }
+                val _ = runCatching { recognizer.cancel() }
+                val _ = runCatching { recognizer.destroy() }
+                val _ = runCatching { audio.close() }
             }
             recognizer.startListening(intent)
         }
@@ -191,7 +191,7 @@ object Transcriber {
             out.delete()
             throw e
         } finally {
-            runCatching { codec.stop() }
+            val _ = runCatching { codec.stop() }
             codec.release()
             extractor.release()
         }

@@ -29,6 +29,9 @@ browser = "1.10.0"
 # FragmentActivity.
 biometric = "1.4.0"
 fragment = "1.9.2"
+# Room widgets ("extensions") on Android: the host page from the app's assets (WebViewAssetLoader)
+# and its message listener, offered to that page's origin only (Apache-2.0).
+androidxWebkit = "1.18.0"
 # JNA is what the UniFFI-generated Kotlin uses to call into libestuary_core.so.
 jna = "5.19.1"
 # Calls (MatrixRTC media): LiveKit's Android SDK, Apache-2.0, on libwebrtc (BSD-3).
@@ -37,8 +40,8 @@ livekit = "2.32.0"
 # is the `rustls-platform-verifier-android` version it came from. MUST equal Cargo.lock's (checked).
 rustlsPlatformVerifier = "0.2.0"
 # Material You color schemes from a seed color (Kotlin port of Google's material-color-utilities).
-# 6.x regenerates the colours from a newer spec (SPEC_2025 by default): a look change, not taken yet.
-materialColorUtilities = "5.0.1"
+# 6.x: Google's 2025 colour spec (its default) for tonal-spot schemes; fidelity keeps 2021's.
+materialColorUtilities = "6.1.0"
 # QR code scanning: CameraX for the preview and frames (Apache-2.0), ZXing to decode (Apache-2.0).
 camerax = "1.7.0"
 zxing = "3.6.0"
@@ -135,6 +138,7 @@ androidx-lifecycle-viewmodel-navigation3 = { group = "androidx.lifecycle", name 
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
+androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "androidxWebkit" }
 androidx-lifecycle-process = { group = "androidx.lifecycle", name = "lifecycle-process", version.ref = "lifecycle" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }

@@ -73,7 +73,7 @@ class AndroidVoiceRecorder(private val context: Context) : VoiceRecorder {
 
     override fun cancel() {
         sampler?.cancel()
-        recorder?.let { runCatching { it.stop() }; it.release() }
+        recorder?.let { val _ = runCatching { it.stop() }; it.release() }
         recorder = null
         file?.delete()
         file = null

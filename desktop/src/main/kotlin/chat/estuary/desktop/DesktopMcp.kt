@@ -250,7 +250,7 @@ internal class McpHttpServer(private val protocol: McpProtocol, private val toke
             }
         } catch (_: Exception) {
             // Nothing of the request (or its messages) is logged.
-            runCatching { send(exchange, 500) }
+            val _ = runCatching { send(exchange, 500) }
         } finally {
             exchange.close()
         }

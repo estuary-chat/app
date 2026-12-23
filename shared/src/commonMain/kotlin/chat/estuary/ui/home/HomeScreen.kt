@@ -1,5 +1,6 @@
 package chat.estuary.ui.home
 
+import chat.estuary.ui.theme.LocalAppearance
 import androidx.compose.runtime.rememberUpdatedState
 import chat.estuary.ui.common.nearest
 import chat.estuary.ui.common.neighbour
@@ -182,7 +183,11 @@ fun HomeScreen(
     // The desktop: a rail down the left instead of the floating bar (with Settings on it).
     val rail = app.platform.mouseAndKeyboard
     val clearance = if (rail) 0.dp else FloatingTabBarClearance
-    Row(modifier.fillMaxSize()) {
+    // Settings › Appearance › Hide the tab bar: the rail slides in over the list from the edge.
+    val railHides = rail && LocalAppearance.current.autoHideRail
+    val railReveal = remember { RailReveal() }
+    val railHidden = rememberRailHidden(railReveal)
+    Row(modifier.fillMaxSize().then(if (railHides) Modifier.revealsRail(railReveal, railHidden) else Modifier)) {
     if (rail) {
         HomeRail(
             selected = tab,
@@ -192,8 +197,10 @@ fun HomeScreen(
             onPickAccount = { pickAccountFor = it },
             crossed = crossed?.takeIf { it == tab && accountOf(it) != null },
             filtered = HomeTab.entries.filter { accountOf(it) != null }.toSet(),
+            railHides = railHides,
+            onToggleRail = { app.appearance.update { it.copy(autoHideRail = !it.autoHideRail) } },
             // F6 goes from here to the chat list, then to the open chat.
-            modifier = Modifier.focusRegion(0),
+            modifier = Modifier.focusRegion(0).then(if (railHides) Modifier.hidingRail(railReveal, railHidden) else Modifier),
         )
     }
     Box(Modifier.weight(1f).fillMaxHeight().focusRegion(1)) {

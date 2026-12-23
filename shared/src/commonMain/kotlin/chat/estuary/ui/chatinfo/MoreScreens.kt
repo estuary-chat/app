@@ -257,7 +257,7 @@ fun StarredScreen(chat: ChatRef?, onBack: () -> Unit, onOpen: (StarredMessage) -
                         }
                         IconButton(onClick = {
                             scope.launch {
-                                runCatching { app.core.get().unstarMessage(message.chat, message.eventId) }
+                                val _ = runCatching { app.core.get().unstarMessage(message.chat, message.eventId) }
                                 reload++
                             }
                         }) { Icon(Icons.Default.Star, stringResource(Res.string.message_unstar), tint = MaterialTheme.colorScheme.primary) }

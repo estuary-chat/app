@@ -128,7 +128,7 @@ fun LinkPreviewCard(event: TimelineEvent, chat: ChatRef) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        onClick = { runCatching { uriHandler.openUri(shown.url) } },
+        onClick = { val _ = runCatching { uriHandler.openUri(shown.url) } },
         modifier = Modifier.padding(top = 6.dp).widthIn(max = 300.dp),
     ) {
         Column {

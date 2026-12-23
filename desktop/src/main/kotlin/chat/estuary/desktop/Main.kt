@@ -1,5 +1,6 @@
 package chat.estuary.desktop
 
+import chat.estuary.widgets.LocalWidgetWindow
 import androidx.compose.runtime.CompositionLocalProvider
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -65,7 +66,7 @@ fun main(args: Array<String>) {
     if (DesktopPaths.isWindows) chat.estuary.platform.FileDialogs.native = WindowsFileDialogs
     // Started again after a restore: the old process holds the single-instance lock until it ends.
     args.indexOf(DesktopBackup.AFTER_PID).takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toLongOrNull() }?.let { pid ->
-        ProcessHandle.of(pid).ifPresent { old -> runCatching { old.onExit().get(15, java.util.concurrent.TimeUnit.SECONDS) } }
+        ProcessHandle.of(pid).ifPresent { old -> val _ = runCatching { old.onExit().get(15, java.util.concurrent.TimeUnit.SECONDS) } }
     }
     // A second launch shows the running Estuary's window instead.
     val activations = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -194,7 +195,8 @@ fun main(args: Array<String>) {
             TaskbarBadgeEffect(app, window, shown)
             // MapLibre's maps draw into this window's GPU surface.
             ProvideDesktopMapPresentationHost(rememberDesktopAwtMapPresentationHost(window)) {
-            CompositionLocalProvider(LocalApp provides app) {
+            // LocalWidgetWindow: extension pages are laid over this window (EmbeddedWidgetPage).
+            CompositionLocalProvider(LocalApp provides app, LocalWidgetWindow provides window) {
                 EstuaryTheme {
                     WindowFrameColors()
                     ToastHost(app.platform.toasts) {

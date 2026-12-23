@@ -199,7 +199,7 @@ fun UserProfileSheet(
                 TextButton(onClick = {
                     if (blocked) {
                         scope.launch {
-                            runCatching { app.core.get().block(chat.accountId, userId, false) }
+                            val _ = runCatching { app.core.get().block(chat.accountId, userId, false) }
                             reload++
                         }
                     } else {

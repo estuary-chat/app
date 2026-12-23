@@ -4,8 +4,9 @@ screen. Run it before a release (from the repository root, with cargo on PATH):
     python tools/gen_licenses.py            # android/src/main/assets/licenses.json
     python tools/gen_licenses.py desktop    # desktop/src/main/resources/licenses.json
 
-Rust: every crate linked into that app's build of estuary-core (normal dependencies, for its
-targets), with the licence/notice files it ships (identical texts stored once).
+Rust: every crate linked into that app's build of estuary-core, and on the desktop of the web view
+helper it carries too (estuary-webview: normal dependencies, for its targets), with the
+licence/notice files it ships (identical texts stored once).
 JVM: the libraries the app declares and the ones they bring along (LiveKit's on Android, the
 Java runtime the desktop installers carry), each with its licence text.
 """
@@ -17,21 +18,24 @@ import re
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Per app: where the list goes, and the targets its core is built for.
+# Per app: where the list goes, the targets its Rust is built for, and the crates it carries.
 APPS = {
     'android': (os.path.join(ROOT, 'android', 'src', 'main', 'assets', 'licenses.json'),
-                ['aarch64-linux-android']),
+                ['aarch64-linux-android'],
+                ['estuary-core']),
     'desktop': (os.path.join(ROOT, 'desktop', 'src', 'main', 'resources', 'licenses.json'),
                 ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
                  'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
-                 'x86_64-apple-darwin', 'aarch64-apple-darwin']),
+                 'x86_64-apple-darwin', 'aarch64-apple-darwin'],
+                # The core, and the extensions' web views (the helper program, or the library on macOS).
+                ['estuary-core', 'estuary-webview']),
 }
 LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)
 
 # (name, licence, url, texts): texts are 'apache', ('mit', copyright holders),
 # ('bsd3', copyright holders), ('bsd2', copyright holders) or ('notice', text).
 ANDROID = [
-    ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Fragment, Lifecycle, Media3, Navigation 3), and the emoji lists of its emoji picker (Emoji2), bundled with the app', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx', ['apache']),
+    ('AndroidX (Activity, Annotation, Biometric, Browser, CameraX, Compose, Core, Fragment, Lifecycle, Media3, Navigation 3, WebKit), and the emoji lists of its emoji picker (Emoji2), bundled with the app', 'Apache-2.0', 'https://developer.android.com/jetpack/androidx', ['apache']),
     ('Compose Multiplatform (resources: shared strings, icons and fonts)', 'Apache-2.0', 'https://github.com/JetBrains/compose-multiplatform', ['apache']),
     ('gemoji (the :shortcodes: of emoji, bundled as data)', 'MIT', 'https://github.com/github/gemoji', [('mit', '2019 GitHub, Inc.')]),
     ('Kotlin standard library, kotlinx.coroutines, kotlinx.serialization and kotlinx-datetime', 'Apache-2.0', 'https://github.com/Kotlin/kotlinx.coroutines', ['apache']),
@@ -221,12 +225,13 @@ def webrtc_notices():
         return f.read()
 
 
-def shipped_packages(meta):
-    """Packages reachable from estuary-core through normal (not dev or build) dependencies, other
-    than our own (the workspace's crates)."""
+def shipped_packages(meta, roots):
+    """Packages reachable from the crates [roots] through normal (not dev or build) dependencies,
+    other than our own (the workspace's crates)."""
     nodes = {n['id']: n for n in meta['resolve']['nodes']}
-    root = next(p['id'] for p in meta['packages'] if p['name'] == 'estuary-core')
-    seen, todo = set(), [root]
+    seen, todo = set(), [p['id'] for p in meta['packages'] if p['name'] in roots and p['id'] in meta['workspace_members']]
+    if len(todo) != len(roots):
+        sys.exit(f'not all of {roots} are in the workspace')
     while todo:
         current = todo.pop()
         if current in seen:
@@ -243,7 +248,7 @@ def main():
     app = sys.argv[1] if len(sys.argv) > 1 else 'android'
     if app not in APPS:
         sys.exit(f"usage: gen_licenses.py [{'|'.join(APPS)}]")
-    out_path, targets = APPS[app]
+    out_path, targets, roots = APPS[app]
     jvm = ANDROID if app == 'android' else DESKTOP
     meta = cargo_metadata(targets)
     texts, libraries = {}, []
@@ -255,7 +260,7 @@ def main():
         return key
 
     apache = None
-    for package in sorted(shipped_packages(meta), key=lambda p: p['name']):
+    for package in sorted(shipped_packages(meta, roots), key=lambda p: p['name']):
         folder = os.path.dirname(package['manifest_path'])
         refs = []
         for name in sorted(os.listdir(folder)):
@@ -276,7 +281,7 @@ def main():
         })
     # Crates that don't ship their licence file: the standard text of the licence they name.
     mpl = next((k for k, t in texts.items() if 'Mozilla Public License Version 2.0' in t and len(t) > 9000), None)
-    for library, package in zip(libraries, sorted(shipped_packages(meta), key=lambda p: p['name'])):
+    for library, package in zip(libraries, sorted(shipped_packages(meta, roots), key=lambda p: p["name"])):
         if library['texts']:
             continue
         spdx = library['license']

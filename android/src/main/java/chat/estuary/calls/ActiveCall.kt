@@ -677,7 +677,7 @@ object ActiveCall {
         }
         val room = room ?: return
         scope?.launch {
-            runCatching {
+            val _ = runCatching {
                 if (permission == null) {
                     room.localParticipant.setScreenShareEnabled(false)
                 } else {

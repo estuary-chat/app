@@ -65,7 +65,7 @@ private object PdfPages {
             PdfRenderer(descriptor)
         } catch (_: Exception) {
             // Password-protected, damaged or not a PDF.
-            runCatching { descriptor.close() }
+            val _ = runCatching { descriptor.close() }
             return null
         }
         return try {
@@ -88,7 +88,7 @@ private object PdfPages {
     }
 
     private fun save(page: Bitmap, stored: File) {
-        runCatching {
+        val _ = runCatching {
             stored.parentFile?.mkdirs()
             stored.outputStream().use { page.compress(Bitmap.CompressFormat.JPEG, QUALITY, it) }
         }

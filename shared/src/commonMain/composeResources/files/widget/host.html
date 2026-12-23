@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<!--
+  The page around a room widget ("extension"), as Element Web's own page is around its widget
+  frames: the widget runs in a sandboxed frame of its own origin and talks to this page with
+  postMessage (the widget API); this page passes those messages to the app and back.
+
+  - The widget's address comes in this page's fragment (#url=…), so it's never sent anywhere;
+    on the desktop so does the session's secret (&s=…), which the widget's frame (another
+    origin) can't read.
+  - Messages are taken only from the widget's own frame and origin, and sent only to its origin.
+  - Messages for the widget are held until its frame has loaded (widgets that wait for the
+    frame's load event are started then).
+
+  The app's side, per platform:
+  - page → app: window.estuaryHost.postMessage(text) (Android's web message listener, offered
+    only to this page's origin), or window.estuaryNativePost(text) where a platform defines it,
+    or window.ipc.postMessage(secret + "\n" + text) (the desktop's web view, wry: its handler is
+    open to every frame, so the app takes only what starts with the secret). The first message is
+    "estuary:ready" (this script has started: the app sends nothing before).
+  - app → page: window.estuaryReceive(text), with the widget API's JSON.
+  - The system browser (the desktop's fallback, with a secret and none of the above): the page
+    posts to the app's loopback listener, which served it, and reads what the app sends from an
+    event stream there; both carry the secret in a header (WidgetHostServer.kt).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src https: http:; connect-src 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  iframe { display: block; border: 0; width: 100%; height: 100%; }
+  .note { margin: 40vh 24px 0; font: 16px system-ui, sans-serif; text-align: center; color: #555; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+(function () {
+  var params = new URLSearchParams(location.hash.slice(1));
+  var secret = params.get("s") || "";
+  var browser = null;
+
+  function post(text) {
+    if (window.estuaryHost && typeof window.estuaryHost.postMessage === "function") {
+      window.estuaryHost.postMessage(text);
+    } else if (typeof window.estuaryNativePost === "function") {
+      window.estuaryNativePost(text);
+    } else if (window.ipc && typeof window.ipc.postMessage === "function") {
+      if (secret) window.ipc.postMessage(secret + "\n" + text);
+    } else if (browser) {
+      browser.post(text);
+    }
+  }
+
+  var address = params.get("url");
+  var url;
+  try { url = new URL(address); } catch (e) { return; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return;
+  var origin = url.origin;
+
+  var frame = document.createElement("iframe");
+  // Element Web's sandbox for widgets, less presentation; no camera or microphone.
+  frame.setAttribute("sandbox", "allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts allow-downloads allow-modals");
+  frame.setAttribute("allow", "clipboard-write; fullscreen");
+  frame.setAttribute("title", "Extension");
+  frame.src = url.href;
+
+  var loaded = false;
+  var held = [];
+  function send(text) {
+    var message;
+    try { message = JSON.parse(text); } catch (e) { return; }
+    if (frame.contentWindow) frame.contentWindow.postMessage(message, origin);
+  }
+  frame.addEventListener("load", function () {
+    loaded = true;
+    held.splice(0).forEach(send);
+  });
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== frame.contentWindow || event.origin !== origin) return;
+    var data = event.data;
+    if (!data || typeof data !== "object") return;
+    var text;
+    try { text = JSON.stringify(data); } catch (e) { return; }
+    post(text);
+  });
+
+  window.estuaryReceive = function (text) {
+    if (loaded) send(text); else held.push(text);
+  };
+  if (window.estuaryHost) {
+    window.estuaryHost.onmessage = function (event) { window.estuaryReceive(event.data); };
+  }
+
+  // The system browser: no call into the app, so the page talks to the listener that served it.
+  // Its messages go in order, a batch at a time; the app's come on an event stream, which comes
+  // back after a dropped connection or a reload (the session waits a little for it).
+  function browserBridge() {
+    var outbox = [];
+    var sending = false;
+    var streaming = false;
+    var stopped = false;
+    var closedText = "";
+    var lastContact = Date.now();
+
+    function request(path, body, keepalive) {
+      return fetch(path, {
+        method: "POST",
+        headers: { "X-Estuary-Session": secret, "Content-Type": "application/json" },
+        body: body,
+        cache: "no-store",
+        credentials: "omit",
+        // Sends this page's origin, which the app checks (this page's own policy would send "null").
+        referrerPolicy: "same-origin",
+        keepalive: !!keepalive
+      });
+    }
+
+    // The session is over (closed in the app, or opened in another tab): the widget stops.
+    function end(text) {
+      if (stopped) return;
+      stopped = true;
+      frame.remove();
+      var note = document.createElement("p");
+      note.className = "note";
+      note.textContent = text;
+      document.body.appendChild(note);
+    }
+
+    function flush() {
+      if (sending || stopped || outbox.length === 0) return;
+      sending = true;
+      var batch = outbox.splice(0);
+      request("/widget/bridge/send", JSON.stringify(batch)).then(function (response) {
+        sending = false;
+        if (response.status === 403 || response.status === 404) return end(closedText);
+        if (!response.ok) throw new Error(String(response.status));
+        flush();
+      }).catch(function () {
+        // Kept, in order, and tried again.
+        sending = false;
+        outbox = batch.concat(outbox);
+        setTimeout(flush, 1000);
+      });
+    }
+
+    function handle(block) {
+      var name = "message";
+      var data = [];
+      block.split("\n").forEach(function (line) {
+        if (line.indexOf("event: ") === 0) name = line.slice(7);
+        else if (line.indexOf("data: ") === 0) data.push(line.slice(6));
+      });
+      if (data.length === 0) return; // the heartbeat
+      var text = data.join("\n");
+      if (name === "message") window.estuaryReceive(text);
+      else if (name === "hello") closedText = text;
+      else if (name === "reload") location.reload();
+      else if (name === "closed" || name === "replaced") end(text);
+    }
+
+    function listen() {
+      if (stopped) return;
+      request("/widget/bridge/events", "").then(function (response) {
+        if (response.status === 403 || response.status === 404) return end(closedText);
+        if (!response.ok || !response.body) throw new Error(String(response.status));
+        streaming = true;
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder();
+        var buffer = "";
+        function pump() {
+          return reader.read().then(function (part) {
+            if (part.done) throw new Error("ended");
+            lastContact = Date.now();
+            buffer += decoder.decode(part.value, { stream: true });
+            var at;
+            while (!stopped && (at = buffer.indexOf("\n\n")) >= 0) {
+              handle(buffer.slice(0, at));
+              buffer = buffer.slice(at + 2);
+            }
+            if (stopped) return reader.cancel();
+            return pump();
+          });
+        }
+        return pump();
+      }).catch(function () {
+        streaming = false;
+        if (stopped) return;
+        // The app is busy or has quit: tried again, and once it's been gone a while, closed.
+        if (closedText && Date.now() - lastContact > 30000) return end(closedText);
+        setTimeout(listen, 1000);
+      });
+    }
+
+    // Leaving (closed, reloaded): the app hears it now rather than at the next heartbeat.
+    window.addEventListener("pagehide", function () {
+      if (streaming && !stopped) request("/widget/bridge/bye", "", true).catch(function () {});
+    });
+
+    listen();
+    return {
+      post: function (text) {
+        outbox.push(text);
+        flush();
+      }
+    };
+  }
+  var inApp = window.estuaryHost || typeof window.estuaryNativePost === "function" ||
+    (window.ipc && typeof window.ipc.postMessage === "function");
+  if (secret && !inApp) browser = browserBridge();
+
+  document.body.appendChild(frame);
+  post("estuary:ready");
+})();
+</script>
+</body>
+</html>

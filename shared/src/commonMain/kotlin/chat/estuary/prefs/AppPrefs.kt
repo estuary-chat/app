@@ -107,6 +107,24 @@ enum class WhatsAppCallOption {
     Phone,
 }
 
+/** How the call screen lays out who's in the call (chosen in the call screen). */
+enum class CallLayoutMode {
+    /**
+     * One other person large, our own tile small over them; with more people a grid, unless
+     * someone shares their screen (then it's large and the others are in a strip).
+     */
+    Auto,
+
+    /** One person large (pinned, sharing their screen or speaking), the others in a strip. */
+    Spotlight,
+
+    /** Everyone the same size, ourselves too. */
+    Grid,
+}
+
+/** Where our own small tile rests in a call (the user drags it to one); physical, not mirrored. */
+enum class CallCorner { TopLeft, TopRight, BottomLeft, BottomRight }
+
 /** Whether WhatsApp calls are made (and ring) in Estuary: its voice or video call is offered. */
 val AppPrefs.whatsAppCallsInEstuary: Boolean
     get() = WhatsAppCallOption.Voice in whatsAppCallOptions || WhatsAppCallOption.Video in whatsAppCallOptions
@@ -185,6 +203,10 @@ data class AppPrefs(
     val whatsAppRingWithApp: Boolean = false,
     /** Matrix calls (MatrixRTC): the call button in Matrix rooms, and ringing. */
     val matrixCalls: Boolean = true,
+    /** The call screen's layout. */
+    val callLayout: CallLayoutMode = CallLayoutMode.Auto,
+    /** The corner our own small tile rests in during calls. */
+    val callSelfCorner: CallCorner = CallCorner.BottomRight,
 
     // --- Start-up and looks ---
     val startTab: StartTab = StartTab.Chats,
@@ -340,6 +362,10 @@ class AppPrefsStore(
             matrixCalls = bool("matrix_calls", defaults.matrixCalls),
             whatsAppCallOptions = readCallOptions() ?: defaults.whatsAppCallOptions,
             whatsAppRingWithApp = bool("whatsapp_ring_with_app", defaults.whatsAppRingWithApp),
+            callLayout = stored.getString("call_layout")
+                ?.let { name -> CallLayoutMode.entries.firstOrNull { it.name == name } } ?: defaults.callLayout,
+            callSelfCorner = stored.getString("call_self_corner")
+                ?.let { name -> CallCorner.entries.firstOrNull { it.name == name } } ?: defaults.callSelfCorner,
             startTab = stored.getString("start_tab")
                 ?.let { name -> StartTab.entries.firstOrNull { it.name == name } } ?: defaults.startTab,
             swipeRight = stored.getString("swipe_right")
@@ -422,6 +448,8 @@ class AppPrefsStore(
         putStringSet("whatsapp_call_options", p.whatsAppCallOptions.map { it.name }.toSet())
         putBoolean("whatsapp_ring_with_app", p.whatsAppRingWithApp)
         putBoolean("matrix_calls", p.matrixCalls)
+        putString("call_layout", p.callLayout.name)
+        putString("call_self_corner", p.callSelfCorner.name)
         putString("start_tab", p.startTab.name)
         putString("swipe_right", p.swipeRight.name)
         putString("swipe_left", p.swipeLeft.name)

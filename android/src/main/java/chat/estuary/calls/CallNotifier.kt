@@ -218,7 +218,7 @@ object CallNotifier {
     }
 
     private fun post(app: EstuaryApplication, id: Int, notification: Notification) {
-        runCatching { NotificationManagerCompat.from(app).notify(id, notification) }
+        val _ = runCatching { NotificationManagerCompat.from(app).notify(id, notification) }
     }
 
     /** The call in [chat] was answered (or declined): stop ringing, without a missed call. */
@@ -234,7 +234,7 @@ object CallNotifier {
         stopRinging(app, chat)
         if (eventId == null) return
         app.appScope.launch {
-            runCatching {
+            val _ = runCatching {
                 when (chat.network) {
                     NetworkKind.MATRIX -> app.core.get().matrixDeclineCall(chat, eventId)
                     NetworkKind.WHATS_APP -> app.core.get().whatsappDeclineCall(chat, eventId)

@@ -62,7 +62,7 @@ private object GallerySaver {
         if (id in saved) return
         prefs.edit { putString(KEY, (saved + id).takeLast(REMEMBERED).joinToString("\n")) }
         app.appScope.launch {
-            runCatching { app.platform.saveToDevice(file, mime, media.filename) }
+            val _ = runCatching { app.platform.saveToDevice(file, mime, media.filename) }
         }
     }
 

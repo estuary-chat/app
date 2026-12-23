@@ -763,7 +763,13 @@ own sessions.
   follow the Tab labels setting. A message's hover bar sits beside it on its open side when the row
   has room, else over its far top corner; it goes once one of its actions is used, until the mouse
   comes back (focus shows it only from the keyboard). A double click on a message replies to it.
-  A chat opened from the Search tab brings the chat list back beside it. File dialogs on Windows
+  A chat opened from the Search tab brings the chat list back beside it. **Hide the tab bar**
+  (Settings › Appearance, or the button above Settings on the rail): the rail takes no room, and
+  slides in over the chat list when the pointer reaches the window's left edge (or F6 moves into
+  it), going once the pointer has moved off it (focus keeps it out until the pointer has been away
+  since: a clicked tab takes focus too); a menu opened from it keeps it out
+  (`ui/home/HidingRail.kt`). Only the rail: a first version hid the chat list too, in a navigation
+  scene of its own, and Compose's layout failed when the list moved between scenes. File dialogs on Windows
   are Explorer's own (IFileOpenDialog/IFileSaveDialog through JNA, `WindowsFileDialogs.kt`), AWT's
   FileDialog elsewhere and as the fallback. Keyboard: Ctrl+K / Ctrl+F search (Ctrl+K also from the
   message box while the Search tab shows), Ctrl+1/2/3 the tabs, Alt+↑/↓ (and
@@ -804,10 +810,16 @@ own sessions.
     - The media viewer pages with ←/→, zooms with + / − / 0 and closes on Esc.
 - **Android with a mouse or keyboard (DeX, Smart Connect, desktop windowing):** built for the
   input that's there, not for a device.
-  - **A mouse or touchpad** (an `InputManager` listener; injected ones count, pens and touch screens
-    don't) makes `Platform.mouseAndKeyboard` true. It's snapshot state, so screens follow it: the
-    hover bar, right-click menus, text selection by dragging, centred dialogs, the rail, other
-    screens beside the list.
+  - **A mouse or touchpad** (an `InputManager` listener) makes `Platform.mouseAndKeyboard` true. It's
+    snapshot state, so screens follow it: the hover bar, right-click menus, text selection by
+    dragging, centred dialogs, the rail, other screens beside the list. A pointer is a device with
+    `SOURCE_MOUSE` that isn't also a pen, a touch screen or a game controller. A plugged-in or
+    paired one (`InputDevice.isExternal`: USB, Bluetooth) always counts; a built-in or virtual one
+    only on a desktop screen: Samsung DeX on (its `semDesktopModeEnabled` configuration field) or
+    the app on a display other than the built-in one (Smart Connect, whose pointer from a PC is
+    virtual; Ready For; DeX on a monitor), read as an activity resumes or its configuration
+    changes. Phones carry built-in "mice" (Samsung's `sec_touchpad` for DeX's touchpad mode,
+    virtual ones apps make): counted alone, as at first, they gave some phones the desktop's UI.
   - **Long presses** stay on (`Platform.touch`), for touch screens in DeX.
   - **A hardware keyboard** (the system's configuration) makes `Platform.hardwareKeyboard` true:
     the window's shortcuts (`EstuaryActivity.dispatchKeyEvent`, before the focused field, with an
@@ -905,7 +917,8 @@ own sessions.
   incognito keyboard (asks keyboards not to learn).
 - **Sending:** share from other apps (and Direct Share; opened for a share, the app starts on the
   chat picker), Gboard GIFs and stickers (GIFs to WhatsApp are converted to looping MP4 on the
-  device), Matrix image-pack stickers, locations (Matrix: live, from a foreground service), contact
+  device; a keyboard picture over 1024 px on its long side, such as Gboard's screenshot
+  suggestion, opens the photo composer instead of going as a sticker), Matrix image-pack stickers, locations (Matrix: live, from a foreground service), contact
   cards, photos and videos from the camera app. Matrix stickers of your own go to your account's
   image pack (`im.ponies.user_emotes`, like Extera Next and FluffyChat): "Add" in the sticker panel
   (a picture, made at most 512 px PNG) or "Save as sticker" on a photo or sticker. Pack images
@@ -998,7 +1011,7 @@ own sessions.
   `TranslationManager` (only some phones, e.g. Pixels, have a translation service) with the
   language from the text classifier; otherwise `ACTION_TRANSLATE` to an app (Google Translate's
   pop-up when it's installed). `ui/timeline/Translation.kt`.
-- **Encrypted history for people invited** (Matrix, MSC4268): matrix-sdk 0.20 shares a room's keys
+- **Encrypted history for people invited** (Matrix, MSC4268): matrix-sdk 0.21 shares a room's keys
   with people invited (when the history is visible to members and the user is cross-signed) and
   takes them when joining after an invite. Estuary only says so on the invite screen and in
   Message info (the timeline's `forwarder`).
@@ -1197,6 +1210,19 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
     speaking and who's muted, with microphone, camera, switch camera, screen sharing (Android's
     screen capture prompt, then LiveKit's media-projection service), sound output (speaker, phone,
     headphones, Bluetooth) and hang up. Held to the ear in a voice call, the screen goes off.
+  - **Layouts** (shared, `calls/CallLayout.kt` and `CallTiles.kt`; both apps): Auto, Spotlight or
+    Grid, picked in the call and kept (`callLayout`), with the self view's corner
+    (`callSelfCorner`). Auto: one other person large with the user's own tile floating (dragged
+    anywhere, it snaps to the nearest corner; a tap swaps it with the large one), three or more in
+    a grid sized to fill the space, a screen share large. Spotlight: one person large (pinned,
+    else the newest screen share, else the active speaker or the first with video), the rest in a
+    filmstrip beside it when wide and below when tall. Grid: everyone the same size. For the call
+    only (`CallArrangement`): a pin (tap, double-click or the tile's menu), full view (only that
+    tile, the controls hiding after 3 s), the grid's order after dragging tiles (long-press first
+    on touch), a hidden self view, and on the desktop tiles in windows of their own
+    (`CallTileWindow`, optionally kept on top; they close when that person leaves). The desktop's
+    call window also goes full screen (F11). Android's picture-in-picture shows the pinned tile.
+    Layout choices are plain functions, tested in `CallLayoutTest`.
   - **In the background** a foreground service (microphone, camera) keeps the call going, with an
     ongoing-call notification (the system's call pill) to return or hang up. Leaving the call
     screen with video on (any side) shows it picture-in-picture; a voice call just goes to the pill.
@@ -1317,6 +1343,148 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
   WhatsApp's package, so they never come back to Estuary's own wa.me handling. "Phone call" opens
   the dialer with the number. Group chats have no call button (WhatsApp offers no way in for group
   calls).
+
+### Extensions (Matrix room widgets)
+
+Web pages added to a Matrix room (`im.vector.modular.widgets` state, or `m.widget`), shown as
+"Extensions", with the widget API: a page can read and send events in the room as far as the user
+lets it. On by default, no setting (the user's call: tested and shipped directly).
+
+- **Listing** (`rust/crates/matrix/src/widgets.rs`): sliding sync doesn't fetch widget state
+  (matrix-sdk-ui's required state leaves it out, and there's no way to add to it), so the room's
+  whole state is fetched when its chat opens (`/state`; at most every half hour, as the sync can
+  miss a closed room's widget events; not in rooms of more than 2,000 members, where it's mostly
+  members), and the widget events the sync does bring, in any room, are kept in memory. Element
+  Call widgets are left out (calls are native); Jitsi ones open the meeting's own page outside the
+  app (Jitsi Meet or the browser), not in a web view.
+- **Adding and removing** (chat info › Extensions, the attach sheet's Extensions, the chat's
+  list of them), for those whose power level allows `im.vector.modular.widgets` state: a web
+  address and an optional name (the site's if left out) becomes a custom widget, as Element's
+  `/addwidget` makes; removing empties its state.
+- **In the chat** (`shared/…/widgets/ExtensionsUi.kt`, `ExtensionsViewModel.kt`):
+  - a one-line chip above the messages lists them until it's closed; it comes back when the room's
+    extensions change, or from Extensions in the attach sheet or chat info;
+  - an extension opens over the bottom of the chat (a wide window: in a pane beside it, its width
+    dragged by the handle between them and remembered per extension), can move up
+    above the messages (the chat stays usable; height adjustable; it folds to its bar while the
+    chat's keyboard is up) or to full screen under a short bar;
+  - each opens where it was last; the page never reloads when it moves (`WidgetPage`), and stays
+    open on a trip to the chat's info (the view model is the chat entry's);
+  - its bar always shows its site next to its name, so a page passing itself off as something else
+    is easier to spot.
+- **Asking the user** (remembered per widget and address, on the device; `ExtensionPrefs`):
+  - before the first open: whose it is and what its address gives it (Matrix ID, name, picture,
+    room ID);
+  - the capabilities it asks for, in plain words (`Capabilities.kt`), reading messages flagged as
+    decrypted ones; only those granted and asked for are given;
+  - OpenID tokens: matrix-sdk hands them out without asking, so the widget's requests are held in
+    the core until the user answers, and refused ones get a "blocked" reply from there.
+  - all the capabilities a widget names: the driver parses them into what it models and drops the
+    rest (an upload of a file), so it would neither ask about those nor report them approved, and
+    widgets checking for them (Nordeck's) stayed "missing capabilities". The core takes the
+    widget's own list from its answer, the user is asked about all of it, and the driver's
+    `notify_capabilities` is completed with everything granted.
+  - more capabilities asked for while it runs (MSC2974, which matrix-sdk's driver lacks and
+    doesn't advertise): the core answers the request, adds the version to the driver's list, and
+    the app asks for just the new ones. Allowed, those the driver doesn't model are given at once
+    (a `notify_capabilities` of the core's own); if any it does are among them, the extension
+    starts again and is granted them with the rest (the driver can't add any to a running widget;
+    Element Web adds them live). What was allowed midway is given at every start, though the
+    widget doesn't ask for it again.
+  - Menu › Ask for permissions again forgets the answers.
+- **Reading "everything":** widgets built on Nordeck's toolkit (Neoboard, Neochoice) read events
+  with a limit of `Number.MAX_SAFE_INTEGER`, which the driver parses as a 32-bit count and refuses
+  the whole request, so whiteboards wouldn't load and polls showed no create button. The core
+  fits the limit to 1,000 (a page of `/messages`; state reads don't use it) before the driver
+  reads it; Element Web reads what it holds for such requests. Requests sent without `data`
+  (`content_loaded`) get an empty one, as the driver refuses them otherwise.
+- **History the driver can't read** (`widgets/history.rs`), answered in the core with only what
+  the widget may receive:
+  - relations (MSC3869 `read_relations`, advertised in `supported_api_versions`): Neoboard loads
+    a board's snapshot and its pieces as events related to it, and the widget library refuses to
+    ask a client that doesn't advertise the version, so boards showed "Unable to display the
+    board";
+  - events (not state) in encrypted rooms: the driver asks the server for events of the type,
+    which there sees only `m.room.encrypted`, so it found none. The core reads the newest page of
+    encrypted events (1,000) and keeps those of the type once decrypted (relations alike), as
+    Element Web's client does.
+- **Dialogs** (MSC2790 modal widgets): a widget can ask to show a page of its own in a dialog
+  (Neochoice's "Create new poll" form). The app shows it over the chat, dimmed, with its title,
+  site, page and up to three buttons it asked for (the first at the end, as in Element). It runs
+  as a widget of its own (`modal_<opener's id>`): it asks its own questions, and once it has its
+  capabilities it's sent what it was opened with (`widget_config`). Its buttons tell it they were
+  pressed (`button_clicked`), and it turns them on and off (`set_button_enabled`). When it closes
+  (`close_modal`) the opener gets its data; closed by the user (Back, the close button, a tap
+  beside it, `m.close`), `{"m.exited": true}`. One at a time; it closes with its opener. On the
+  desktop the pages under it step aside while it's open, and every page while an extension's
+  question is up (they would draw over the question where they meet).
+- **Their data in the timeline:** Nordeck's extensions keep their data as room events (a board's
+  pieces, poll votes), which showed as "Unsupported message", one bubble each. `net.nordeck.` is
+  among the types kept off timelines with the senders' other bookkeeping.
+- **The page:** a host page (`composeResources/files/widget/host.html`) holds the widget in a
+  sandboxed frame of its own origin and passes the widget API's messages between it and the app,
+  as Element Web's page does: the URL's placeholders are filled in as Element Web fills them, and
+  `widgetId` and `parentUrl` are added. Messages are taken only from the frame's own window and
+  origin and sent only to it. New windows and top-level navigation go to the browser; no camera,
+  microphone or location. A widget that starts over after it has begun (its page reloaded, or
+  moved to the browser) gets a fresh widget driver in the core, as a driver goes through the
+  widget API's opening steps once; the page stays (`WidgetBridge.restarted`).
+- **The room's state for widgets** (`widgets/full_state.rs`): the SDK's driver reads state from
+  the store, which with sliding sync holds only a few types (members lazily): a widget's own state
+  (a whiteboard's) never reached it and widgets waiting for it never started. When a widget opens,
+  the room's state is fetched (not in rooms of more than 2,000 members) and kept current from the
+  live sync while it runs, and the driver's first `update_state` and its replies to state reads are
+  completed from it, only with events the widget's granted capabilities cover.
+- **Element's integration manager** (`widgets/integrations.rs`): its widgets (scalar.vector.im
+  under `/api/` or `/_matrix/integrations/v1/`, as Element decides) work only with the user's
+  token there in their address (`scalar_token`). Before one opens, the app asks once per account
+  (again if the manager's policies change), showing its policies; agreed, an OpenID token is
+  exchanged for one there (`account/register`, terms accepted if it asks), kept in memory for the
+  session. Declined, the widget opens without it.
+- **Sites that refuse frames** (`widgets/framing.rs`): many web pages forbid being shown inside
+  another page (`X-Frame-Options`, CSP `frame-ancestors`), and a widget that's an ordinary site
+  may be one; the web view would only show its error page. Alongside the page's start, the core
+  reads the site's response headers (a GET with no cookies, the body not read; once a session per
+  address) and decides as browsers do, for the host page's origin; a refusal closes the page for a
+  card offering the browser, and "Show here anyway" in case the check is wrong. Unreachable or
+  unclear counts as allowed.
+  - Android: the host page comes from the app itself at `https://appassets.androidplatform.net`
+    (WebViewAssetLoader), and a web message listener offered only to that origin's top frame carries
+    the messages (the widget's frame never gets it). Third-party cookies are on for the web view, or
+    widgets that sign in would be signed out at once.
+  - Desktop: the host page comes from a listener inside the app (`WidgetHostServer`:
+    127.0.0.1, a random port, that one page), so `parentUrl` is a real http origin. The page shows
+    in the system's own web view (WebView2, WKWebView, WebKitGTK) through wry
+    (`rust/crates/webview`), laid over the part of the window Compose keeps for it
+    (`EmbeddedWidgetPage`): moving the extension moves the view, nothing reloads. On Windows and
+    Linux the views run in a helper program, `estuary-webview-host`, started when an extension
+    first opens and ending with the app's pipe to it (JSON lines over its standard input and
+    output; `main.rs` has the protocol), which places them in the app's window from outside. In
+    the app's own process WebView2 took the Java VM down while being created (an exception it
+    raises and handles itself is fatal to the VM there; a plain Win32 program with the same code
+    is fine), and on Linux GTK and WebKitGTK would share the process with Java's own GTK use. If
+    the helper ends, its extensions carry on in the browser. On macOS a view can only be in its
+    own process's windows, so the app loads the crate as a library (JNA) and the views run on the
+    main thread. The helper is per-monitor DPI aware (v2) as a whole process: Windows runs each
+    window procedure in its window's DPI mode, and while the helper's own window was unaware,
+    every move of a view was scaled by the display's scale (the page drawn off to the side, black
+    and white around it). The view draws over anything Compose draws there,
+    so it hides while a menu covers it (`CoversExtensions`); the extension's own menu is a row
+    over its bar instead, which never covers the page. Created shown (unless covered) and resized
+    a pixel whenever shown again: WebView2 made hidden or shown without a resize could stay blank. Messages from
+    the page count only from the host page and with its secret (in its fragment, which the
+    widget's frame can't read), since wry's message handler is open to every frame on macOS and
+    Linux. Where the view can't run (no WebKitGTK, Java's own Wayland windows, the helper or
+    library missing, or the view failing), the same page opens in the system browser instead
+    (`BrowserWidgetPage`), talking to the app through that listener (an event stream one way,
+    posts the other, each with the session's secret, the listener's Host and the page's Origin
+    checked). Nucleus's web view was the first choice but works only in Nucleus's own windows,
+    not Compose's AWT ones; bundled Chromium (JCEF) was ruled out for its size.
+    - Linux: the helper runs GTK on X11 (Java's windows are X11, under Wayland through XWayland);
+      the DEB and RPM depend on WebKitGTK 4.1 (found in the helper's ELF needs), the AppImage
+      uses the system's, or the helper can't start and extensions open in the browser.
+- **Not yet:** camera and microphone for extensions, "always on screen" widgets, and Element's
+  widget layout (`io.element.widgets.layout`, which pins widgets to the top of a room).
 
 ### WhatsApp links
 
@@ -1447,7 +1615,7 @@ offers is used (no hand-built requests): `client.status()` and `client.newslette
 
 ### TLS
 
-matrix-sdk 0.20 uses rustls (aws-lc-rs) only. Certificates are checked against Android's own trust
+matrix-sdk 0.21 uses rustls (aws-lc-rs) only. Certificates are checked against Android's own trust
 store through `rustls-platform-verifier`, which calls into the JVM:
 
 - `NativePlatform.initialize(context)` (Kotlin) → `platform.rs` (Rust, via JNI) runs once before the
@@ -1503,8 +1671,9 @@ store through `rustls-platform-verifier`, which calls into the JVM:
 - **Patched library:** matrix-sdk keeps that step private (`preshare_room_key`, with an upstream
   TODO to expose it for this), so it comes from our fork,
   [estuary-chat/matrix-rust-sdk](https://github.com/estuary-chat/matrix-rust-sdk), branch
-  `estuary-0.20`: upstream's matrix-sdk-0.20.0 release commit (bc1c5da) plus one commit of ours
-  (18f9f99) adding `Room::prepare_encryption`, which runs what a send runs first. Not sent upstream.
+  `estuary-0.21`: upstream's matrix-sdk-0.21.0 release commit (4ce4c51) plus one commit of ours
+  (031b674; first 18f9f99 on `estuary-0.20`) adding `Room::prepare_encryption`, which runs what a
+  send runs first. Not sent upstream; 0.21 still keeps that step private.
   `rust/Cargo.toml`'s `[patch.crates-io]` points every matrix-sdk crate at that commit. Once a
   release exposes an equivalent, drop the fork.
 
@@ -1610,11 +1779,12 @@ adb logcat -s estuary-core                       # the core's logs on a device
 ## Open-source licences
 
 The app lists every library it is built from, with its licence text (Settings › About Estuary ›
-Open-source licences). The list is generated by `tools/gen_licenses.py` from `cargo metadata` (each
-crate's own licence files, or the standard text of the licence it names) plus the Android
-libraries; run it again when dependencies change. All Rust dependencies are under permissive
-licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode) or MPL-2.0 (uniffi, eyeball, imbl, readlock),
-which only asks for the notice and, for changed files, their source. The Android libraries are
+Open-source licences). The list is generated by `tools/gen_licenses.py` from `cargo metadata` (the
+core's crates, and on the desktop the extensions' web view helper's too; each crate's own licence
+files, or the standard text of the licence it names) plus the Android libraries; run it again
+when dependencies change. All Rust dependencies are under permissive licences (MIT, Apache-2.0,
+BSD, ISC, Zlib, Unicode) or MPL-2.0 (uniffi, eyeball, imbl, readlock, symphonia; option-ext
+through wry), which only asks for the notice and, for changed files, their source. The Android libraries are
 Apache-2.0, BSD-3-Clause (WebRTC, protobuf), MIT (semver4j, JWTDecode) or public domain (JAIN-SIP),
 each listed with its own text. No AGPL code: Element Call isn't used (see [Calls](#calls)).
 
@@ -1625,7 +1795,7 @@ already resolves, so nothing is compiled twice):
 
 | Crate | Version | License |
 |---|---|---|
-| matrix-sdk, matrix-sdk-ui, matrix-sdk-base (identity states) | 0.20.0 (our fork's `estuary-0.20` branch, see `rust/Cargo.toml`) | Apache-2.0 |
+| matrix-sdk, matrix-sdk-ui, matrix-sdk-base (identity states) | 0.21.0 (our fork's `estuary-0.21` branch, see `rust/Cargo.toml`) | Apache-2.0 |
 | whatsapp-rust, whatsapp-rust-sqlite-storage (+ wacore, waproto, tokio transport) | 0.9.0 (our fork's `estuary-0.9` branch, see `rust/Cargo.toml`) | MIT |
 | libcrux-ml-kem (+ libcrux-intrinsics, -platform, -secrets, -sha3, -traits; WhatsApp's post-quantum sessions, transitive) | 0.0.12 | Apache-2.0 |
 | sha1_smol (transitive, whatsapp-rust 0.9) | 1.0.1 | BSD-3-Clause |
@@ -1633,19 +1803,21 @@ already resolves, so nothing is compiled twice):
 | buffa (WhatsApp protobuf runtime, transitive) | 0.9.2 | Apache-2.0 |
 | ring (WhatsApp WebSocket TLS, transitive) | 0.17.14 | Apache-2.0 AND ISC |
 | webpki-roots (transitive) | 1.0.12 | CDLA-Permissive-2.0 |
-| rusqlite | 0.41.1 | MIT |
-| reqwest / rustls | 0.13.5 / 0.23.46 | MIT OR Apache-2.0 / Apache-2.0 OR ISC OR MIT |
-| chrono / qrcode / getrandom | 0.4.45 / 0.15.0 / 0.4.3 | MIT OR Apache-2.0 |
+| rusqlite | 0.43.0 | MIT |
+| reqwest / rustls | 0.13.5 / 0.23.49 | MIT OR Apache-2.0 / Apache-2.0 OR ISC OR MIT |
+| chrono / qrcode / getrandom | 0.4.46 / 0.15.0 / 0.4.4 | MIT OR Apache-2.0 |
 | unicode-normalization (name search without accents) | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | pulldown-cmark (matrix-sdk `markdown` feature: sending Markdown) | 0.13.4 | MIT |
 | mime (upload types; matrix-sdk's version) | 0.3.18 | MIT OR Apache-2.0 |
 | uniffi | 0.33.0 | MPL-2.0 |
-| tokio | 1.54.1 | MIT |
+| urlencoding (matrix-sdk `experimental-widgets`, transitive) | 2.1.3 | MIT |
+| wry (desktop web view for extensions; WebView2 via webview2-com, WKWebView via objc2, WebKitGTK via webkit2gtk/gtk 0.19) | 0.58.2 | Apache-2.0 OR MIT |
+| tokio | 1.55.0 | MIT |
 | rustls-platform-verifier (+ `-android` 0.2.0) | 0.7.1 | MIT OR Apache-2.0 |
-| jni | 0.22.4 | MIT OR Apache-2.0 |
-| chacha20poly1305 / hkdf / sha2 / zeroize | 0.11.0 / 0.13.0 / 0.11.2 / 1.9.2 | MIT OR Apache-2.0 |
-| serde / serde_json / futures-util / async-trait / thiserror | 1.0.229 / 1.0.154 / 0.3.34 / 0.1.92 / 2.0.21 | MIT OR Apache-2.0 |
-| tracing / tracing-subscriber / paranoid-android | 0.1.44 / 0.3.23 / 0.2.2 | MIT |
+| jni | 0.22.5 | MIT OR Apache-2.0 |
+| chacha20poly1305 / hkdf / sha2 / zeroize | 0.11.0 / 0.13.0 / 0.11.3 / 1.9.2 | MIT OR Apache-2.0 |
+| serde / serde_json / futures-util / async-trait / thiserror | 1.0.230 / 1.0.157 / 0.3.34 / 0.1.92 / 2.0.21 | MIT OR Apache-2.0 |
+| tracing / tracing-subscriber / paranoid-android | 0.1.45 / 0.3.24 / 0.2.2 | MIT |
 | cargo-ndk (tool) | 4.1.2 | Apache-2.0 OR MIT |
 
 whatsapp-rust is used with `default-features = false`: its default `simd` feature needs nightly
@@ -1663,35 +1835,36 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | Material 3 adaptive (navigation3) | 1.3.0 | Apache-2.0 |
 | AndroidX Lifecycle (incl. process, viewmodel-navigation3) | 2.11.1 | Apache-2.0 |
 | AndroidX Browser (Custom Tabs) | 1.10.0 | Apache-2.0 |
-| AndroidX Biometric (app lock; 1.1.0 is the latest stable, 1.4.0 is a release candidate) | 1.1.0 | Apache-2.0 |
-| AndroidX Fragment (BiometricPrompt needs a FragmentActivity) | 1.9.1 | Apache-2.0 |
+| AndroidX Biometric (app lock) | 1.4.0 | Apache-2.0 |
+| AndroidX Fragment (BiometricPrompt needs a FragmentActivity) | 1.9.2 | Apache-2.0 |
+| AndroidX WebKit (extensions' web view: WebViewAssetLoader, web message listener) | 1.18.0 | Apache-2.0 |
 | Compose BOM (Compose 1.13.1) | 2026.12.00 | Apache-2.0 |
 | Material 3 (the BOM's) | 1.5.0 | Apache-2.0 |
-| compose-rich-editor (rich-text composer) | 1.2.1 | Apache-2.0 |
+| compose-rich-editor (rich-text composer; addresses aren't made links as they're typed, which 1.3 does by default) | 1.3.0 | Apache-2.0 |
 | └ ksoup-html 0.6.0, JetBrains markdown 0.7.9, Compose Material (M2) 1.12 | | Apache-2.0 |
 | kotlinx-coroutines | 1.11.0 | Apache-2.0 |
 | kotlinx-datetime (calendar arithmetic in shared code; the version Compose Multiplatform's material3 already brings) | 0.7.1 | Apache-2.0 |
-| kotlinx-serialization-json (tree API only, no plugin: drafts, poll drafts and scheduled messages in the JSON the app always wrote; the version LiveKit already brings) | 1.7.3 | Apache-2.0 |
+| kotlinx-serialization-json (tree API only, no plugin: drafts, poll drafts and scheduled messages in the JSON the app always wrote) | 1.13.0 | Apache-2.0 |
 | symphonia (audio containers and codecs for the desktop, see [Audio in the core](#audio-in-the-core-desktop-voice-notes); 13 crates) | 0.6.1 | MPL-2.0 |
 | ogg (voice notes' Ogg pages) | 0.9.2 | BSD-3-Clause |
 | cpal (desktop WhatsApp calls: microphone and speakers; WASAPI, ALSA) | 0.18.2 | Apache-2.0 |
 | nokhwa (desktop video calls: the camera; raw frames, no MJPEG decoding), with nokhwa-core, its bindings and image 0.25 | 0.10.11 | Apache-2.0 (image: MIT OR Apache-2.0) |
-| livekit (Rust SDK, desktop calls; with libwebrtc and webrtc-sys, and LiveKit's prebuilt WebRTC `webrtc-a6e4448`, which bundles FFmpeg under LGPL-2.1-or-later) | 0.13.0 | Apache-2.0 (WebRTC BSD-3-Clause) |
+| livekit (Rust SDK, desktop calls; with libwebrtc and webrtc-sys, and LiveKit's prebuilt WebRTC `webrtc-a6e4448`, which bundles FFmpeg under LGPL-2.1-or-later; FlexFEC off, see `desktop-calls/src/matrix.rs`) | 0.15.0 | Apache-2.0 (WebRTC BSD-3-Clause) |
 | opus / opusic-sys (libopus, now used directly too) | 0.4.0 / 0.7.9 | MIT OR Apache-2.0 / BSD-3-Clause |
-| material-color-utilities (MaterialKolor port, themes from a seed color) | 4.0.5 | MIT (upstream Apache-2.0) |
+| material-color-utilities (MaterialKolor port, themes from a seed color) | 6.1.0 | MIT (upstream Apache-2.0) |
 | CameraX (camera2, lifecycle, view), for the QR scanner | 1.7.0 | Apache-2.0 |
-| ZXing core (QR decoding) | 3.5.4 | Apache-2.0 |
+| ZXing core (QR decoding) | 3.6.0 | Apache-2.0 |
 | emoji lists of AndroidX emoji2-emojipicker 1.7.0 (bundled as data in `shared/…/composeResources/files/emoji`, the library itself not used) | 1.7.0 | Apache-2.0 |
 | Coil (images; 3.7.x is built on Skiko 0.156, as Compose Multiplatform 1.13) | 3.7.0 | Apache-2.0 |
-| media3 (exoplayer, ui, session, transformer, effect) | 1.11.1 | Apache-2.0 |
+| media3 (exoplayer, ui, session, transformer, effect) | 1.11.2 | Apache-2.0 |
 | firebase-messaging (Matrix push) | 26.0.3 | Apache-2.0 |
 | └ Google Play services client libraries | | Android SDK License |
-| MapLibre Android (maps; tiles and styles from OpenFreeMap, no key, no telemetry) | 13.8.0 | BSD-2-Clause |
+| MapLibre Android (maps; tiles and styles from OpenFreeMap, no key, no telemetry) | 13.8.1 | BSD-2-Clause |
 | └ MapLibre Java (GeoJSON, Turf) / gestures / Timber | 6.0.1 / 0.0.4 / 5.0.1 | Apache-2.0 / BSD-2-Clause / Apache-2.0 |
 | UnifiedPush connector (Matrix push) | 3.3.6 | Apache-2.0 |
 | └ Tink for Android (replaces the connector's JVM Tink) | 1.24.0 | Apache-2.0 |
-| LiveKit Android SDK (calls), with livekit-ffi-android 0.13.2 | 2.31.0 | Apache-2.0 |
-| └ WebRTC, webrtc-sdk android-prefixed | 150.7871.04 | BSD-3-Clause |
+| LiveKit Android SDK (calls), with livekit-ffi-android 0.13.2 | 2.32.0 | Apache-2.0 |
+| └ WebRTC, webrtc-sdk android-prefixed | 150.7871.10 | BSD-3-Clause |
 | └ audioswitch (davidliu, from JitPack, restricted to that group) | `039a35a` | Apache-2.0 |
 | └ OkHttp 4.12.0, Dagger 2.46, kotlinx-serialization-json 1.5.0 | | Apache-2.0 |
 | └ protobuf-javalite 3.25.9 | | BSD-3-Clause |
@@ -1703,7 +1876,7 @@ Desktop only (`desktop/`, also in `gradle/libs.versions.toml`):
 | Library | Version | License |
 |---|---|---|
 | Compose Multiplatform (desktop window, Skiko 0.156) and its Material 3 | 1.13.0 / 1.13.0 | Apache-2.0 |
-| Nucleus tray and notifications (nucleus.tray, nucleus.notification-common and its Windows, Linux and macOS backends; core-runtime, darkmode-detector, freedesktop-icons; JNI libraries for each OS and CPU; 3.0.x needs Compose 1.13) | 3.0.8 | MIT |
+| Nucleus tray and notifications (nucleus.tray, nucleus.notification-common and its Windows, Linux and macOS backends; core-runtime, darkmode-detector, freedesktop-icons; JNI libraries for each OS and CPU; 3.0.x needs Compose 1.13) | 3.0.9 | MIT |
 | └ stb_image, stb_image_resize2 (in the Linux tray library) | | MIT |
 | JNA (jna, jna-platform: the core, DPAPI, libsecret, DWM) | 5.19.1 | Apache-2.0 / LGPL-2.1 (used under Apache-2.0) |
 | ComposeMediaPlayer (video through the system's Media Foundation or GStreamer; the last release for plain Compose windows; its kotlinx-coroutines-test excluded) | 0.11.4 | MIT |
@@ -1725,8 +1898,12 @@ Assets:
 The font lives in `assets/` rather than `res/font/`: Compose only applies a variable font's weight
 reliably to asset fonts on recent Android versions.
 
-material-color-utilities is still on 4.0.x, the last line built for Kotlin 2.2; the app is on
-Kotlin 2.4 now, so it can move up (not done yet). Coil follows Compose Multiplatform's Skiko
+material-color-utilities 6.x makes colours to Google's 2025 spec (SPEC_2025, its default) where
+Google's library has 2025 rules: the desktop's accent themes (tonal spot) look a little different
+than with 5.x. Themes from a chosen colour (fidelity) keep the 2021 rules under any spec, so they
+don't change. SPEC_2026 would change nothing here: the library uses it only for its new two-colour
+scheme (`SchemeCmf`) and falls back to 2025 or 2021 for every other one.
+Coil follows Compose Multiplatform's Skiko
 (3.7.x and Skiko 0.156 for Compose 1.13); an older Coil makes its compatibility check warn.
 
 Compose 1.13 (BOM 2026.12.00, Compose Multiplatform 1.13.0) needs compileSdk 37.1 (all three
@@ -1830,7 +2007,7 @@ Later:
   server.
 - **`cargo not found at …` / `program not found`**: install rustup, or set `estuary.cargo` in
   `~/.gradle/gradle.properties`.
-- **`Could not find an NDK`**: install NDK 27.1.12297006 with the SDK Manager, or change `ndk` in
+- **`Could not find an NDK`**: install NDK 27.3.13750724 with the SDK Manager, or change `ndk` in
   `gradle/libs.versions.toml` to a version you have installed.
 - **`failed to run custom build command for aws-lc-sys`** (or other random build-script failures):
   usually two builds ran at once (e.g. Android Studio and `./gradlew`). Let one finish, then rebuild.

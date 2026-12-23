@@ -18,9 +18,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -94,7 +99,7 @@ class CallActivity : EstuaryActivity() {
             return
         }
         val projection = getSystemService(android.media.projection.MediaProjectionManager::class.java)
-        runCatching { askScreen.launch(projection.createScreenCaptureIntent()) }
+        val _ = runCatching { askScreen.launch(projection.createScreenCaptureIntent()) }
     }
 
     private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
@@ -150,7 +155,7 @@ class CallActivity : EstuaryActivity() {
         lifecycleScope.launch {
             ActiveCall.state.collect { state ->
                 val video = state != null && state.hasVideo && state.phase !is CallPhase.Ended
-                runCatching {
+                val _ = runCatching {
                     setPictureInPictureParams(
                         PictureInPictureParams.Builder()
                             .setAspectRatio(Rational(9, 16))
@@ -197,6 +202,12 @@ class CallActivity : EstuaryActivity() {
             // The app's own colours (theme, light or dark, pure black), like its other screens.
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
                 val state by ActiveCall.state.collectAsStateWithLifecycle()
+                // The user's arrangement of this call's screen (pins, order), for as long as it
+                // lasts; picture-in-picture shows the pinned tile.
+                val arrangement = remember(state?.chat) { CallArrangement() }
+                // Full view: the system bars hide too (a swipe shows them for a moment).
+                val immersive = state != null && arrangement.fullView && !inPip && ringing == null
+                LaunchedEffect(immersive) { showSystemBars(!immersive) }
                 val ring = ringing
                 when {
                     ring != null -> IncomingCallScreen(
@@ -206,7 +217,7 @@ class CallActivity : EstuaryActivity() {
                         onAnswer = { answer(ring) },
                         onDecline = { decline(ring) },
                     )
-                    state != null -> CallScreen(state!!, controls, small = inPip, ::shareScreen, ::setCamera)
+                    state != null -> CallScreen(state!!, controls, small = inPip, ::shareScreen, ::setCamera, arrangement)
                     else -> Box(Modifier.fillMaxSize())
                 }
             }
@@ -294,6 +305,16 @@ class CallActivity : EstuaryActivity() {
     override fun onDestroy() {
         setProximity(false)
         super.onDestroy()
+    }
+
+    private fun showSystemBars(shown: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (shown) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     /** Picture-in-picture during a call with video; `false` otherwise (voice: the call pill). */

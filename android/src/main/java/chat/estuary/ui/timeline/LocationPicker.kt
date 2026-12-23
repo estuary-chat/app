@@ -120,7 +120,7 @@ private fun PickerMap(
                             override fun onStyleLoaded(style: Style) {
                                 if (!located) return
                                 // Where the phone is, as a dot (the pin is the place to send).
-                                runCatching {
+                                val _ = runCatching {
                                     val component = ready.locationComponent
                                     if (!component.isLocationComponentActivated) {
                                         component.activateLocationComponent(

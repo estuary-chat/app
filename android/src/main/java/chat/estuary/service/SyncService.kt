@@ -217,7 +217,7 @@ class SyncService : Service() {
         /** Stops it: push brings the messages now (Matrix only, push working). */
         fun stop(context: Context) {
             if (held.value) return
-            runCatching { context.stopService(Intent(context, SyncService::class.java)) }
+            val _ = runCatching { context.stopService(Intent(context, SyncService::class.java)) }
         }
 
         /** Keeps the service up even without accounts, until [release] (WhatsApp linking). */

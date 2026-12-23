@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -17,8 +18,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -27,6 +34,8 @@ import chat.estuary.resources.Res
 import chat.estuary.resources.ic_tab_chats
 import chat.estuary.resources.ic_tab_spaces
 import chat.estuary.resources.settings_title
+import chat.estuary.resources.rail_auto_hide
+import chat.estuary.resources.rail_keep
 import chat.estuary.resources.tab_chats
 import chat.estuary.resources.tab_new
 import chat.estuary.resources.tab_search
@@ -44,6 +53,7 @@ import org.jetbrains.compose.resources.stringResource
  * cross that shows all accounts again ([crossed]), and a dot marks tabs showing one account
  * ([filtered]).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeRail(
     selected: HomeTab,
@@ -54,6 +64,9 @@ fun HomeRail(
     modifier: Modifier = Modifier,
     crossed: HomeTab? = null,
     filtered: Set<HomeTab> = emptySet(),
+    /** Whether the rail hides at the window's edge (Settings › Appearance › Hide the tab bar). */
+    railHides: Boolean = false,
+    onToggleRail: (() -> Unit)? = null,
 ) {
     NavigationRail(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -93,6 +106,23 @@ fun HomeRail(
             onClick = { onSelect(HomeTab.Search) },
         )
         Spacer(Modifier.weight(1f))
+        if (onToggleRail != null) {
+            val hideIcon = remember(railHides) { railToggleIcon(filled = !railHides) }
+            val toggleLabel = stringResource(if (railHides) Res.string.rail_keep else Res.string.rail_auto_hide)
+            NavigationRailItem(
+                selected = false,
+                onClick = onToggleRail,
+                icon = {
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                        state = rememberTooltipState(),
+                        tooltip = { PlainTooltip { Text(toggleLabel) } },
+                    ) {
+                        Icon(rememberVectorPainter(hideIcon), contentDescription = toggleLabel)
+                    }
+                },
+            )
+        }
         RailItem(
             icon = rememberVectorPainter(Icons.Default.Settings),
             label = stringResource(Res.string.settings_title),

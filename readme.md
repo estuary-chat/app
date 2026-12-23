@@ -85,10 +85,10 @@ the old one, and your data stays.
 | Tool | Version | Notes |
 |---|---|---|
 | Android Studio / Android SDK | SDK Platform 37.1 | `local.properties` → `sdk.dir` (Studio writes it) |
-| Android NDK | **27.1.12297006** | SDK Manager → SDK Tools → NDK (Side by side). Set in `gradle/libs.versions.toml` (`ndk`) |
+| Android NDK | **27.3.13750724** | SDK Manager → SDK Tools → NDK (Side by side). Set in `gradle/libs.versions.toml` (`ndk`) |
 | JDK | 25 | Gradle daemon toolchain (`gradle/gradle-daemon-jvm.properties`) |
 | rustup | any recent | <https://rustup.rs>. The toolchain itself is pinned by `rust/rust-toolchain.toml` |
-| Rust | **1.100.0** | Installed automatically on first `cargo` run, with the Android targets |
+| Rust | **1.100.1** | Installed automatically on first `cargo` run, with the Android targets |
 | cargo-ndk | **4.1.2** | `cargo install cargo-ndk --version 4.1.2 --locked` |
 
 Windows builds also need the MSVC C++ build tools, because rustup's Windows toolchain uses them to

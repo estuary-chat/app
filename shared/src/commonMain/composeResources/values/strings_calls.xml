@@ -85,6 +85,25 @@
     <string name="call_participant_in_call">In the call</string>
     <string name="call_participant_video">In the call, camera on</string>
     <string name="call_participant_sharing">Sharing their screen</string>
+    <!-- Arranging the call screen (calls/CallTiles.kt, CallScreens.kt): pinning someone to the large view, layouts. -->
+    <string name="call_pin">Pin</string>
+    <string name="call_unpin">Unpin</string>
+    <string name="call_pinned">Pinned</string>
+    <string name="call_full_view">Full view</string>
+    <string name="call_exit_full_view">Exit full view</string>
+    <string name="call_full_screen">Full screen</string>
+    <string name="call_exit_full_screen">Exit full screen</string>
+    <string name="call_open_in_window">Open in new window</string>
+    <string name="call_hide_self">Hide self view</string>
+    <string name="call_show_self">Show self view</string>
+    <string name="call_tile_more">More options</string>
+    <string name="call_layout">Layout</string>
+    <string name="call_layout_auto">Auto</string>
+    <string name="call_layout_spotlight">Spotlight</string>
+    <string name="call_layout_grid">Grid</string>
+    <string name="call_layout_reset_order">Reset tile order</string>
+    <!-- The desktop: a tile in a window of its own stays over other windows. -->
+    <string name="call_keep_on_top">Keep on top</string>
     <!-- WhatsApp calls in Estuary: how they ended, ringing someone into a group call. -->
     <string name="call_wa_declined">Declined</string>
     <string name="call_wa_connection_lost">The connection was lost</string>

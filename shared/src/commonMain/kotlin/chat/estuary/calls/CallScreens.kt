@@ -1,52 +1,70 @@
 package chat.estuary.calls
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.plus
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import chat.estuary.app.LocalApp
 import chat.estuary.core.ChatRef
 import chat.estuary.core.NetworkKind
 import chat.estuary.platform.epochMillis
+import chat.estuary.prefs.CallLayoutMode
 import chat.estuary.resources.*
+import chat.estuary.ui.common.AppBackHandler
 import chat.estuary.ui.common.InitialsAvatar
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.DrawableResource
@@ -94,9 +112,15 @@ fun IncomingCallScreen(chat: ChatRef, name: String, subtitle: String, onAnswer: 
 }
 
 /**
- * A call: its name and how it goes, a tile per device in it, and the controls. [small]: only the
- * most relevant tile (a picture-in-picture window). [onCamera] and [onShareScreen] turn the
- * camera and screen sharing on or off (each app asks for permission its own way).
+ * A call: its name and how it goes, its tiles (a tile per device in it) and the controls.
+ * [small]: only the most relevant tile (a picture-in-picture window): the pinned one, else whoever
+ * speaks or shows video. [onCamera] and [onShareScreen] turn the camera and screen sharing on or
+ * off (each app asks for permission its own way).
+ *
+ * The tiles follow the user's layout (Auto, Spotlight or Grid, a preference) and their
+ * [arrangement] of this call: someone pinned large (the others in a strip) or alone in full view,
+ * the grid's order, our own small tile moved to another corner or hidden. [window]: the desktop's
+ * call window, which can go full screen and open tiles in windows of their own.
  */
 @Composable
 fun CallScreen(
@@ -105,57 +129,200 @@ fun CallScreen(
     small: Boolean,
     onShareScreen: (Boolean) -> Unit,
     onCamera: (Boolean) -> Unit,
+    arrangement: CallArrangement = rememberCallArrangement(),
+    window: CallWindowing? = null,
 ) {
-    val remote = state.tiles.filter { !it.isOwn }
-    val own = state.tiles.firstOrNull { it.isOwn }
+    val app = LocalApp.current
+    val ids = remember(state.tiles) { state.tiles.map { it.id } }
+    // A pin or window of someone who left goes with them.
+    LaunchedEffect(ids) { arrangement.forgetGone(ids) }
+    // Who the large view follows with nobody pinned; worked out as the tiles change.
+    val spotlight = remember(state.tiles) { arrangement.followSpotlight(state.tiles) }
     if (small) {
-        // Only the most relevant person: whoever speaks, else who shows video, else the first
-        // other one, else us.
-        val shown = remote.firstOrNull { it.speaking } ?: remote.firstOrNull { it.video != null } ?: remote.firstOrNull() ?: own
-        if (shown != null) Tile(shown, state, controls, Modifier.fillMaxSize())
+        val shown = pictureInPictureTile(state.tiles, arrangement.pinned)
+        if (shown != null) TileView(shown, state, controls, Modifier.fillMaxSize())
         return
     }
+    val prefs by app.prefs.prefs.collectAsState()
     var people by remember { mutableStateOf(false) }
     if (people && state.group) ParticipantsSheet(state, controls, onDismiss = { people = false })
+    val tiles = remember(state.tiles, arrangement.order, arrangement.popOuts) {
+        orderTiles(state.tiles.filter { it.id !in arrangement.popOuts }, arrangement.order)
+    }
+    val plan = planLayout(tiles, prefs.callLayout, arrangement.pinned, spotlight, arrangement.selfHidden, arrangement.fullView)
+    val host = TileHost(state, controls, arrangement, canPopOut = window != null, mouse = app.platform.mouseAndKeyboard)
+    val stage = plan.stage
+    if (plan.fullView && stage != null) {
+        FullView(stage, host, window, onShareScreen, onCamera)
+        return
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Header(state) {
+            if (state.tiles.any { !it.isOwn }) LayoutButton(prefs.callLayout, arrangement)
+            if (window != null) FullScreenButton(window)
             if (state.group) GroupActions(state, controls, onPeople = { people = true })
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
-            // Tiles follow the space's shape: tall on a phone, wide in a desktop window.
-            val wide = maxWidth > maxHeight
-            val tileShape = if (wide) 4f / 3f else 3f / 4f
-            when {
-                remote.isEmpty() && own != null -> Tile(own, state, controls, Modifier.fillMaxSize())
-                remote.size == 1 -> {
-                    Tile(remote.single(), state, controls, Modifier.fillMaxSize())
-                    if (own != null) {
-                        Tile(
-                            own,
-                            state,
-                            controls,
-                            Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(12.dp)
-                                .width(if (wide) 200.dp else 110.dp)
-                                .aspectRatio(tileShape),
-                        )
-                    }
-                }
-                else -> LazyVerticalGrid(
-                    // Two columns on a phone, more as the window widens.
-                    columns = GridCells.Adaptive(minSize = if (wide) 240.dp else 150.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(state.tiles, key = { it.id }) { tile ->
-                        Tile(tile, state, controls, Modifier.fillMaxWidth().aspectRatio(tileShape))
-                    }
-                }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) {
+            if (stage != null) {
+                StageLayout(plan, host, Modifier.fillMaxSize())
+            } else {
+                TileGrid(plan.others, host, Modifier.fillMaxSize())
+                if (plan.selfHidden) ShowSelfButton(arrangement)
             }
         }
         Controls(state, controls, onShareScreen, onCamera)
+    }
+}
+
+/**
+ * Only [stage], filling the screen; the header and controls show over it while the user moves the
+ * mouse or touches the screen, and hide a few seconds after. Back, Escape (the desktop) or a
+ * double-click leaves it.
+ */
+@Composable
+private fun FullView(
+    stage: CallTile,
+    host: TileHost,
+    window: CallWindowing?,
+    onShareScreen: (Boolean) -> Unit,
+    onCamera: (Boolean) -> Unit,
+) {
+    val arrangement = host.arrangement
+    AppBackHandler { arrangement.leaveFullView() }
+    var shown by remember { mutableStateOf(true) }
+    var poked by remember { mutableIntStateOf(0) }
+    // Kept while a control has the keyboard's focus.
+    var focusInside by remember { mutableStateOf(false) }
+    LaunchedEffect(poked, focusInside) {
+        shown = true
+        if (!focusInside) {
+            delay(3_000)
+            shown = false
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Move || event.type == PointerEventType.Press) poked++
+                    }
+                }
+            }
+            .onPreviewKeyEvent {
+                poked++
+                false
+            },
+    ) {
+        CallTileBox(
+            stage,
+            host,
+            TilePlace.Stage,
+            Modifier.fillMaxSize(),
+            shape = RectangleShape,
+            onDoubleClick = { arrangement.leaveFullView() },
+            buttons = false,
+        )
+        val bar = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+        AnimatedVisibility(shown, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopCenter)) {
+            Box(Modifier.fillMaxWidth().background(bar).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                Header(host.state) {
+                    IconButton(onClick = { arrangement.leaveFullView() }) {
+                        Icon(painterResource(Res.drawable.ic_fullscreen_exit), stringResource(Res.string.call_exit_full_view))
+                    }
+                    if (window != null) FullScreenButton(window)
+                }
+            }
+        }
+        AnimatedVisibility(shown, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(bar)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .onFocusChanged { focusInside = it.hasFocus },
+            ) {
+                Controls(host.state, host.controls, onShareScreen, onCamera)
+            }
+        }
+    }
+}
+
+/** The layout chooser (Auto, Spotlight, Grid; remembered), with undoing the user's arrangement. */
+@Composable
+private fun LayoutButton(layout: CallLayoutMode, arrangement: CallArrangement) {
+    val app = LocalApp.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(painterResource(Res.drawable.ic_grid_view), stringResource(Res.string.call_layout))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(
+                CallLayoutMode.Auto to Res.string.call_layout_auto,
+                CallLayoutMode.Spotlight to Res.string.call_layout_spotlight,
+                CallLayoutMode.Grid to Res.string.call_layout_grid,
+            ).forEach { (mode, label) ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    trailingIcon = if (mode == layout) ({ Icon(Icons.Default.Check, null) }) else null,
+                    modifier = Modifier.semantics { selected = mode == layout },
+                    onClick = {
+                        open = false
+                        // A layout chosen shows as chosen: a pin would hide it.
+                        arrangement.pin(null)
+                        app.prefs.update { it.copy(callLayout = mode) }
+                    },
+                )
+            }
+            val pinned = arrangement.pinned
+            if (pinned != null || arrangement.selfHidden || arrangement.order.isNotEmpty()) HorizontalDivider()
+            if (pinned != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.call_unpin)) },
+                    leadingIcon = { Icon(painterResource(Res.drawable.ic_pin), null) },
+                    onClick = {
+                        open = false
+                        arrangement.pin(null)
+                    },
+                )
+            }
+            if (arrangement.selfHidden) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.call_show_self)) },
+                    leadingIcon = { Icon(Icons.Default.Person, null) },
+                    onClick = {
+                        open = false
+                        arrangement.selfHidden = false
+                    },
+                )
+            }
+            if (arrangement.order.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.call_layout_reset_order)) },
+                    leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                    onClick = {
+                        open = false
+                        arrangement.resetOrder()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** The desktop's call window, full screen or back. */
+@Composable
+private fun FullScreenButton(window: CallWindowing) {
+    val on = window.fullScreen
+    IconButton(onClick = { window.setFullScreen(!on) }) {
+        Icon(
+            painterResource(if (on) Res.drawable.ic_fullscreen_exit else Res.drawable.ic_fullscreen),
+            stringResource(if (on) Res.string.call_exit_full_screen else Res.string.call_full_screen),
+        )
     }
 }
 
@@ -211,57 +378,6 @@ internal fun callDuration(ms: Long): String {
     val s = seconds % 60
     fun two(n: Long) = n.toString().padStart(2, '0')
     return if (h > 0) "$h:${two(m)}:${two(s)}" else "$m:${two(s)}"
-}
-
-@Composable
-private fun Tile(tile: CallTile, state: CallState, controls: CallControls, modifier: Modifier) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .then(if (tile.speaking) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        val video = tile.video
-        if (video != null) {
-            controls.Video(video, mirror = tile.mirror, modifier = Modifier.fillMaxSize())
-        } else {
-            InitialsAvatar(
-                name = tile.name,
-                id = tile.id.substringBeforeLast(':'),
-                size = 88.dp,
-                network = state.chat.network,
-                avatarUrl = tile.avatarUrl,
-                accountId = state.chat.accountId,
-                // Someone still being rung shows faded.
-                modifier = if (tile.ringing) Modifier.alpha(0.5f) else Modifier,
-            )
-        }
-        TileMarks(tile, Modifier.align(Alignment.TopEnd).padding(8.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(8.dp)
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        ) {
-            // Over a camera picture too: light on a dark scrim, whatever the theme.
-            if (!tile.micOn) {
-                Icon(painterResource(Res.drawable.ic_mic_off), stringResource(Res.string.call_muted), Modifier.size(14.dp), tint = Color.White)
-                Spacer(Modifier.width(4.dp))
-            }
-            val label = if (tile.isOwn) stringResource(Res.string.call_you) else tile.name
-            Text(
-                if (tile.ringing) stringResource(Res.string.call_participant_ringing_tile, label) else label,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
 }
 
 @Composable

@@ -34,7 +34,7 @@ actual fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier, c
     val held = remember { ArrayDeque<InputContentInfo>() }
     DisposableEffect(Unit) {
         onDispose {
-            held.forEach { runCatching { it.releasePermission() } }
+            held.forEach { val _ = runCatching { it.releasePermission() } }
             held.clear()
         }
     }
@@ -55,7 +55,7 @@ actual fun AcceptKeyboardImages(onImage: (String) -> Unit, modifier: Modifier, c
                                 }
                             }
                             held.addLast(info)
-                            while (held.size > 8) runCatching { held.removeFirst().releasePermission() }
+                            while (held.size > 8) { val _ = runCatching { held.removeFirst().releasePermission() } }
                             current(info.contentUri.toString())
                             return true
                         }

@@ -43,6 +43,7 @@ class DesktopPlatform(private val scope: CoroutineScope, private val dataDir: Fi
     override val mouseAndKeyboard: Boolean get() = true
 
     override val horizontalResizeCursor = PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR))
+    override val verticalResizeCursor = PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR))
 
     override val chatWindows: Boolean get() = true
 
@@ -95,7 +96,7 @@ class DesktopPlatform(private val scope: CoroutineScope, private val dataDir: Fi
     }
 
     override fun openLocationSettings() {
-        if (isWindows) runCatching { ProcessBuilder("cmd", "/c", "start", "", "ms-settings:privacy-location").start() }
+        if (isWindows) { val _ = runCatching { ProcessBuilder("cmd", "/c", "start", "", "ms-settings:privacy-location").start() } }
     }
 
     /** The chats open in windows of their own, oldest first (the app shows a window for each). */
@@ -350,7 +351,7 @@ class DesktopPlatform(private val scope: CoroutineScope, private val dataDir: Fi
      */
     private fun markDownloaded(file: File) {
         if (!isWindows) return
-        runCatching {
+        val _ = runCatching {
             java.io.FileOutputStream(file.path + ":Zone.Identifier").use { it.write("[ZoneTransfer]\r\nZoneId=3\r\n".toByteArray()) }
         }
     }

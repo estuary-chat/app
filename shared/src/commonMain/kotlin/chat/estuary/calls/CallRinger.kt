@@ -111,7 +111,7 @@ class CallRinger(
     fun decline(call: IncomingCall) {
         stop(call.chat)
         scope.launch {
-            runCatching {
+            val _ = runCatching {
                 when (call.chat.network) {
                     NetworkKind.MATRIX -> core.get().matrixDeclineCall(call.chat, call.eventId)
                     NetworkKind.WHATS_APP -> core.get().whatsappDeclineCall(call.chat, call.eventId)

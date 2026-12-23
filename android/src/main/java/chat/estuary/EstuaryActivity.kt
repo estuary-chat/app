@@ -1,6 +1,7 @@
 package chat.estuary
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -69,6 +70,12 @@ abstract class EstuaryActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         app.appLock.onScreenResumed()
+    }
+
+    /** The window handles its own changes (the manifest): moved to another display, DeX turned on or off. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        app.platform.screenChanged(this)
     }
 
     /**

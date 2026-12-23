@@ -1,5 +1,6 @@
 package chat.estuary.desktop
 
+import chat.estuary.widgets.LocalWidgetWindow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -56,7 +57,7 @@ internal fun ChatWindow(app: DesktopApp, target: ChatTarget, icon: Painter, onCl
                 if (chat == target.chat) window.run { if (isMinimized()) restore(); toFront() }
             }
         }
-        CompositionLocalProvider(LocalApp provides app) {
+        CompositionLocalProvider(LocalApp provides app, LocalWidgetWindow provides window) {
             EstuaryTheme {
                 WindowFrameColors()
                 ToastHost(app.platform.toasts) {

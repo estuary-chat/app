@@ -147,7 +147,7 @@ fun MediaPagerViewer(start: ViewerPage, chat: ChatRef?, onDismiss: () -> Unit, a
     val keys = remember { FocusRequester() }
     val pageScope = rememberCoroutineScope()
     FullScreenDialog(onDismissRequest = onDismiss, systemBarsShown = chrome) {
-        LaunchedEffect(Unit) { runCatching { keys.requestFocus() } }
+        LaunchedEffect(Unit) { val _ = runCatching { keys.requestFocus() } }
         Box(
             Modifier
                 .fillMaxSize()
