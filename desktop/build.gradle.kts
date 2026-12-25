@@ -343,14 +343,21 @@ val linuxMenu = tasks.register<LinuxMenuTask>("linuxMenu") {
     icon.set(layout.buildDirectory.file("icons/estuary.png"))
     outputDir.set(layout.buildDirectory.dir("linux-menu"))
 }
+val linuxPackages = setOf("packageDeb", "packageReleaseDeb", "packageRpm", "packageReleaseRpm")
 tasks.withType<AbstractJPackageTask>()
-    .matching { it.name in setOf("packageDeb", "packageReleaseDeb", "packageRpm", "packageReleaseRpm") }
+    .matching { it.name in linuxPackages }
     .configureEach {
         dependsOn(linuxMenu)
         val menu = layout.buildDirectory.dir("linux-menu")
         inputs.dir(menu.map { it.dir("resources") }).withPropertyName("linuxMenu").withPathSensitivity(PathSensitivity.RELATIVE)
-        javaHome.set(menu.map { it.asFile.path })
     }
+// The Java home whose jpackage they run: ours, set once Compose has set its own (it registers these
+// tasks after this script, and what it sets while making them replaces anything set above).
+afterEvaluate {
+    tasks.withType<AbstractJPackageTask>().matching { it.name in linuxPackages }.configureEach {
+        javaHome.set(layout.buildDirectory.dir("linux-menu").map { it.asFile.path })
+    }
+}
 
 // The RPM requires the system libraries the app links against (RpmPackage, buildSrc, says why
 // jpackage leaves them out when it builds on Ubuntu), read from the app's folder once

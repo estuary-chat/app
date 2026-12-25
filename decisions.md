@@ -438,7 +438,8 @@ has jpackage pack a ready-made app folder, and then jpackage ignores `--icon`: u
 and RPM put Java's own icon in the app menu. jpackage takes `<launcher>.png` and
 `<launcher>.desktop` from its resource folder, but Compose keeps that option for itself and the
 last one given wins, so the packaging tasks are given a folder with a small `bin/jpackage` that
-adds ours last. The menu entry also names the window's class (`StartupWMClass`, AWT's main class
+adds ours last (as their Java home, in `afterEvaluate`: Compose sets its own while making the tasks,
+which silently replaced one set earlier). The menu entry also names the window's class (`StartupWMClass`, AWT's main class
 with dashes), so docks show the app's icon for its window; the AppImage's entry does too. AWT takes
 that name from the thread that starts its toolkit (0.9.0's windows were all `java-lang-Thread`), so
 `main` starts it itself. The
