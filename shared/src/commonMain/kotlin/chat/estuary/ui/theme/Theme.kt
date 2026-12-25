@@ -47,7 +47,7 @@ fun EstuaryTheme(content: @Composable () -> Unit) {
         ThemeMode.Light -> false
         ThemeMode.Dark -> true
     }
-    // Wallpaper colours where the system has them (Android), else Estuary orange.
+    // The system's colours where it has some, else Estuary orange.
     val seed = appearance.seed
     val system = if (seed == null) systemColorScheme(darkTheme) else null
     val base = when {

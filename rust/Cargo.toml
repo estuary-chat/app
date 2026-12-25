@@ -40,7 +40,7 @@ matrix-sdk = { version = "=0.21.0", default-features = false, features = [
     # Calls (MatrixRTC): each device's media key goes to the others Olm-encrypted, as a custom
     # to-device event (`io.element.call.encryption_keys`).
     "experimental-send-custom-to-device",
-    # Room widgets ("Extensions"): the widget API's driver (capabilities, reading and sending
+    # Room widgets: the widget API's driver (capabilities, reading and sending
     # events for a widget, OpenID). Adds urlencoding (MIT) and uuid (Apache-2.0 OR MIT).
     "experimental-widgets",
 ] }

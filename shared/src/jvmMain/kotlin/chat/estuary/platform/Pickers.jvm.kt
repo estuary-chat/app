@@ -37,12 +37,16 @@ interface NativeFileDialogs {
 object FileDialogs {
     @Volatile
     var native: NativeFileDialogs? = null
+
+    /** The app's window: AWT's dialogs open over it, under its name and icon (Linux shows Java's otherwise). */
+    @Volatile
+    var owner: Frame? = null
 }
 
 /** Opens the dialog (modal) and returns the chosen files. */
 private fun choose(title: String, multiple: Boolean, filter: FileFilter?, accept: (File) -> Boolean): List<String> {
     val files = FileDialogs.native?.open(title, multiple, filter) ?: run {
-        val dialog = FileDialog(null as Frame?, title, FileDialog.LOAD)
+        val dialog = FileDialog(FileDialogs.owner, title, FileDialog.LOAD)
         dialog.isMultipleMode = multiple
         dialog.setFilenameFilter { dir, name -> accept(File(dir, name)) }
         dialog.isVisible = true
@@ -96,7 +100,7 @@ actual fun rememberDocumentCreator(mimeType: String, onCreated: (String?) -> Uni
             // Cancelled in the native dialog (empty) is cancelled; only `null` falls back.
             val native = FileDialogs.native?.save(title, name)
             val chosen = if (native != null) native.firstOrNull() else run {
-                val dialog = FileDialog(null as Frame?, title, FileDialog.SAVE)
+                val dialog = FileDialog(FileDialogs.owner, title, FileDialog.SAVE)
                 dialog.file = name
                 dialog.isVisible = true
                 dialog.file?.let { File(dialog.directory, it) }

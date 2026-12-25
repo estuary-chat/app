@@ -70,6 +70,6 @@
     <string name="channel_followers">%1$s followers</string>
     <string name="channel_views">%1$s views</string>
     <string name="channel_read_only">Only the channel's admins can post</string>
-    <string name="channel_turn_on">Turn on WhatsApp Channels in Settings › Preferences to follow channels in Estuary.</string>
+    <string name="channel_turn_on">Turn on Channels in Settings › WhatsApp to follow channels in Estuary.</string>
     <string name="channel_turn_on_action">Turn on</string>
 </resources>

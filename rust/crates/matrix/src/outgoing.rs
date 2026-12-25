@@ -53,6 +53,8 @@ const MAX_SPANS: usize = 1000;
 const MARK_OPEN: char = '\u{E000}';
 const MARK_CLOSE: char = '\u{E001}';
 const MARK_BASE: u32 = 0xE100;
+/// Stands for a `<` that is only text, while the Markdown around it is made HTML.
+const MARK_LESS: char = '\u{E002}';
 
 /// The reference id the app passes for mentioning the whole room.
 pub(super) const ROOM_MENTION: &str = "@room";
@@ -409,7 +411,7 @@ fn render(body: &str, mut spans: Vec<Span>) -> Composed {
     if spans.is_empty() || body.contains([MARK_OPEN, MARK_CLOSE]) {
         return Composed {
             plain: body.to_owned(),
-            html: FormattedBody::markdown(body).map(|formatted| formatted.body),
+            html: markdown(body),
             users: Vec::new(),
             everyone: false,
         };
@@ -446,8 +448,8 @@ fn render(body: &str, mut spans: Vec<Span>) -> Composed {
     let needs_html = spans
         .iter()
         .any(|span| !matches!(span.piece, Piece::Everyone));
-    let mut html = match FormattedBody::markdown(&source) {
-        Some(formatted) => formatted.body,
+    let mut html = match markdown(&source) {
+        Some(html) => html,
         // No formatting and nothing to link: a plain-text message.
         None if !needs_html => {
             return Composed {
@@ -469,6 +471,89 @@ fn render(body: &str, mut spans: Vec<Span>) -> Composed {
         users,
         everyone,
     }
+}
+
+/// `source` (Markdown) as HTML; `None` if it has no formatting: then it goes out as plain text,
+/// which keeps every line as typed.
+///
+/// Markdown makes a paragraph of what a blank line sets apart, and drops the blank lines beyond
+/// the first. People use them for the space they make, so text with nothing but paragraphs
+/// counts as plain, and among formatting the extra blank lines stay, as empty paragraphs.
+fn markdown(source: &str) -> Option<String> {
+    let html = FormattedBody::markdown(keep_blank_lines(&mark_text_tags(source)))?
+        .body
+        .replace(MARK_LESS, "&lt;");
+    (!is_only_paragraphs(&html, source)).then_some(html)
+}
+
+/// The tags people may write in Markdown: those the Matrix spec lets messages have.
+const TAGS: [&str; 41] = [
+    "a", "b", "blockquote", "br", "caption", "code", "del", "details", "div", "em", "font", "h1", "h2", "h3", "h4",
+    "h5", "h6", "hr", "i", "img", "li", "ol", "p", "pre", "s", "span", "strike", "strong", "sub", "summary", "sup",
+    "table", "tbody", "td", "th", "thead", "tr", "tt", "u", "ul", "mx-reply",
+];
+
+/// `source` with [`MARK_LESS`] for each `<` that starts something like a tag that isn't one of
+/// [`TAGS`]. Markdown would take `<name>` for HTML, and apps drop tags they don't know: whoever
+/// reads the message would never see it.
+fn mark_text_tags(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for (index, char) in source.char_indices() {
+        let is_text = char == '<' && !source[..index].ends_with('\\') && is_text_tag(&source[index + 1..]);
+        out.push(if is_text { MARK_LESS } else { char });
+    }
+    out
+}
+
+/// Whether what follows a `<` reads as a tag to Markdown, though not one of [`TAGS`].
+fn is_text_tag(rest: &str) -> bool {
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(rest.len());
+    let (name, after) = rest.split_at(end);
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        && !TAGS.iter().any(|tag| tag.eq_ignore_ascii_case(name))
+}
+
+/// `source` with every blank line after the first of a run, outside code, made a paragraph of
+/// its own (a no-break space).
+fn keep_blank_lines(source: &str) -> String {
+    let code = code_ranges(source);
+    let mut out = String::with_capacity(source.len());
+    let mut offset = 0;
+    let mut blank = 0;
+    for line in source.split_inclusive('\n') {
+        let in_code = code.iter().any(|range| range.contains(&offset));
+        // Not before the text's first line, nor after its last.
+        let within = !out.trim().is_empty() && !source[offset..].trim().is_empty();
+        blank = if line.trim().is_empty() && !in_code && within { blank + 1 } else { 0 };
+        if blank > 1 {
+            out.push_str("\u{a0}\n\n");
+        } else {
+            out.push_str(line);
+        }
+        offset += line.len();
+    }
+    out
+}
+
+/// Whether `html` is `source` with nothing added but paragraphs and line breaks.
+fn is_only_paragraphs(html: &str, source: &str) -> bool {
+    let text = html
+        .replace("<p>", " ")
+        .replace("</p>", " ")
+        .replace("<br />", " ")
+        .replace("<br>", " ");
+    if text.contains('<') {
+        return false;
+    }
+    let text = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    text.split_whitespace().eq(source.split_whitespace())
 }
 
 fn mark(index: usize) -> String {
@@ -991,6 +1076,47 @@ mod tests {
         let bold = compose("**hi**", &[]);
         assert_eq!(bold.plain, "**hi**");
         assert_eq!(bold.html.as_deref(), Some("<strong>hi</strong>"));
+    }
+
+    #[test]
+    fn blank_lines_stay_as_typed() {
+        // Only paragraphs: plain text, lines and all.
+        let plain = compose("one\n\ntwo\n\n\n\nthree & <four>", &[]);
+        assert_eq!(plain.plain, "one\n\ntwo\n\n\n\nthree & <four>");
+        assert_eq!(plain.html, None);
+        // With formatting, the extra ones are empty paragraphs.
+        let bold = compose("**one**\n\n\ntwo", &[]);
+        assert_eq!(
+            bold.html.as_deref().map(|html| html.replace('\n', "")).as_deref(),
+            Some("<p><strong>one</strong></p><p>\u{a0}</p><p>two</p>")
+        );
+        // Code keeps its own, and escapes aren't plain.
+        assert_eq!(keep_blank_lines("```\na\n\n\nb\n```"), "```\na\n\n\nb\n```");
+        assert!(compose("1\\. not a list\n\nnext", &[]).html.is_some());
+        // Someone mentioned: a link, with the lines between.
+        let mention = compose("hi @Al\n\nbye", &[reference("@Al", user("@al:example.org"))]);
+        assert_eq!(
+            mention.html.as_deref(),
+            Some(r#"hi <a href="https://matrix.to/#/@al:example.org">Al</a><br><br>bye"#)
+        );
+    }
+
+    #[test]
+    fn unknown_tags_are_text() {
+        // Nothing else: plain text.
+        assert_eq!(compose("a <four> or </four> here", &[]).html, None);
+        // With formatting, and in code.
+        assert_eq!(
+            compose("**one** <Name here>", &[]).html.as_deref(),
+            Some("<strong>one</strong> &lt;Name here&gt;")
+        );
+        assert_eq!(compose("`<four>`", &[]).html.as_deref(), Some("<code>&lt;four&gt;</code>"));
+        // What the formatting bar writes stays formatting, and web addresses links.
+        assert_eq!(compose("<u>one</u>", &[]).html.as_deref(), Some("<u>one</u>"));
+        assert_eq!(
+            compose("<https://example.org>", &[]).html.as_deref(),
+            Some(r#"<a href="https://example.org">https://example.org</a>"#)
+        );
     }
 
     #[test]

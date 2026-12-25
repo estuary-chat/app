@@ -325,7 +325,7 @@ fun AccessScreen(chat: ChatRef, onBack: () -> Unit, modifier: Modifier = Modifie
                     SwitchRow(stringResource(Res.string.access_guests), stringResource(Res.string.access_guests_hint), details.guestAccess == true, details.can.changeGuestAccess && !busy) {
                         viewModel.change(ChatChange.GuestAccess(it))
                     }
-                    SwitchRow(stringResource(Res.string.access_directory), stringResource(Res.string.access_directory_hint), details.inDirectory == true, details.can.changeAliases && !busy) {
+                    SwitchRow(stringResource(Res.string.access_directory), stringResource(Res.string.access_directory_hint), details.inDirectory == true, details.can.changeAliases && details.inDirectory != null && !busy) {
                         viewModel.change(ChatChange.Directory(it))
                     }
                     InfoRow(

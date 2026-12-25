@@ -20,7 +20,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.core.CoreState
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.resources.*
-import chat.estuary.ui.timeline.TimelineScreen
+import chat.estuary.ui.timeline.StandaloneChat
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -51,13 +51,7 @@ private fun BubbleChat(target: ChatTarget, app: EstuaryApplication) {
             is CoreState.Failed -> Message(stringResource(Res.string.startup_failed, current.message))
             is CoreState.Running ->
                 if (current.accounts.any { it.id == target.chat.accountId }) {
-                    TimelineScreen(
-                        chat = target.chat,
-                        name = target.name,
-                        isDirect = target.isDirect,
-                        onBack = null,
-                        inBubble = true,
-                    )
+                    StandaloneChat(target, inBubble = true)
                 } else {
                     Message(stringResource(Res.string.bubble_account_gone))
                 }

@@ -85,7 +85,15 @@ import chat.estuary.ui.chatinfo.ProfileScreen
 import chat.estuary.ui.chatinfo.SpaceRoomsScreen
 import chat.estuary.ui.chatinfo.StarredScreen
 import chat.estuary.ui.chatinfo.ThreadsScreen
+import chat.estuary.app.takeNewMatrixAccount
+import chat.estuary.ui.notices.NoticeActions
+import chat.estuary.ui.reports.CrashPrompt
+import chat.estuary.ui.reports.ReportScreen
+import chat.estuary.ui.updates.UpdatePrompt
+import kotlinx.coroutines.flow.combine
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.ui.settings.AboutScreen
+import chat.estuary.ui.settings.PreferenceSection
 import chat.estuary.ui.settings.PreferencesScreen
 import chat.estuary.ui.settings.LicensesScreen
 import chat.estuary.ui.share.ShareScreen
@@ -111,8 +119,11 @@ sealed interface Route {
     /** Verification and recovery of a Matrix account's device. */
     data class MatrixSecurity(val accountId: String) : Route
 
-    /** A Matrix account's sessions (devices). */
-    data class MatrixSessions(val accountId: String) : Route
+    /** The last step of signing in to a Matrix account: verifying this device. */
+    data class VerifyAfterSignIn(val accountId: String) : Route
+
+    /** A Matrix account's sessions (devices); [signOut]: one to ask about signing out. */
+    data class MatrixSessions(val accountId: String, val signOut: String? = null) : Route
 
     /** A Matrix account's notification settings (push rules). */
     data class MatrixNotifications(val accountId: String) : Route
@@ -149,7 +160,11 @@ sealed interface Route {
 
     data object About : Route
 
-    data object Preferences : Route
+    /** Settings › About › Report a problem; [crash]: what the app noted about a failure. */
+    data class Report(val crash: String? = null) : Route
+
+    /** One page of the preferences in Settings. */
+    data class Preferences(val section: PreferenceSection) : Route
     data object Backup : Route
 
     /** Settings › MCP server (where the app has one). */
@@ -224,6 +239,13 @@ class NavViewModel(private val startRoute: Route, then: Route? = null) : ViewMod
         backStack.add(route)
     }
 
+    /** [route] on top, brought there if it's open already (each screen is in the stack once). */
+    fun show(route: Route) {
+        if (backStack.lastOrNull() == route) return
+        backStack.remove(route)
+        backStack.add(route)
+    }
+
     fun pop() {
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
     }
@@ -268,10 +290,20 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             app.activeShare = share
             Route.Share
         } else {
-            null
+            // The first account, just signed in to: its verification, before anything else.
+            app.takeNewMatrixAccount(app.core.state.value)?.let(Route::VerifyAfterSignIn)
         }
     }
 
+    // Another Matrix account, just signed in to.
+    LaunchedEffect(nav) {
+        combine(app.core.state, app.matrixAccountsBefore) { state, _ -> state }.collect { state ->
+            app.takeNewMatrixAccount(state)?.let {
+                nav.finishAddAccount()
+                nav.push(Route.VerifyAfterSignIn(it))
+            }
+        }
+    }
     // Keyboard shortcuts (desktop) for screens of their own, and the list of them all.
     var shortcutsShown by remember { mutableStateOf(false) }
     // The parts of the window F6 goes between.
@@ -312,12 +344,33 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             }
         }
     }
-    LocalApp.current.platformSettings.StartupPrompts()
+    // Questions of the app's own, one after another: not over signing in.
+    if (nav.backStack.none { it is Route.VerifyAfterSignIn }) {
+        app.platformSettings.StartupPrompts()
+        val whatsNew by app.releaseNotes.pending.collectAsStateWithLifecycle()
+        val crash by app.crashes.pending.collectAsStateWithLifecycle()
+        when {
+            whatsNew != null -> Unit
+            crash != null -> CrashPrompt(onReport = { nav.show(Route.Report(it)) })
+            else -> UpdatePrompt()
+        }
+    }
+    // The screen that follows a verification: the one after signing in, if that's where the user is.
+    val openSecurity = { accountId: String ->
+        val afterSignIn = Route.VerifyAfterSignIn(accountId)
+        nav.show(if (afterSignIn in nav.backStack) afterSignIn else Route.MatrixSecurity(accountId))
+    }
     IncomingVerificationPrompt(
         onOpen = { accountId, otherUserId ->
-            nav.push(if (otherUserId == null) Route.MatrixSecurity(accountId) else Route.VerifyUser(accountId, otherUserId, null))
+            if (otherUserId == null) openSecurity(accountId) else nav.push(Route.VerifyUser(accountId, otherUserId, null))
         },
     )
+    val noticeActions = remember(nav) {
+        NoticeActions(
+            openSecurity = openSecurity,
+            signOutDevice = { accountId, deviceId -> nav.push(Route.MatrixSessions(accountId, signOut = deviceId)) },
+        )
+    }
     val listDetail = rememberListDetailSceneStrategy<Route>(
         paneExpansionDragHandle = if (app.platform.mouseAndKeyboard) {
             { state ->
@@ -378,6 +431,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenChatInfo = nav::openChatInfo,
                     onOpenStatus = { accountId, authorId -> nav.push(Route.StatusViewer(accountId, authorId)) },
                     onPostStatus = { nav.push(Route.StatusComposer(it)) },
+                    notices = noticeActions,
                 )
             }
             entry<Route.StatusViewer>(metadata = pane) { route ->
@@ -451,6 +505,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenInfo = { nav.push(Route.ChatInfo(route.chat)) },
                     onOpenThreads = { nav.push(Route.Threads(route.chat, route.name)) },
                     onVerifyUser = { userId, name -> nav.push(Route.VerifyUser(route.chat.accountId, userId, name)) },
+                    onVerifyDevice = { openSecurity(route.chat.accountId) },
                 )
             }
             entry<Route.ChatInfo>(metadata = ListDetailSceneStrategy.detailPane()) { route ->
@@ -507,6 +562,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onBack = nav::pop,
                     threadRoot = route.rootEventId,
                     onVerifyUser = { userId, name -> nav.push(Route.VerifyUser(route.chat.accountId, userId, name)) },
+                    onVerifyDevice = { openSecurity(route.chat.accountId) },
                 )
             }
             entry<Route.Settings>(metadata = pane) {
@@ -524,7 +580,7 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenEvents = { nav.push(Route.Events) },
                     onOpenPacks = { nav.push(Route.Packs) },
                     onOpenAbout = { nav.push(Route.About) },
-                    onOpenPreferences = { nav.push(Route.Preferences) },
+                    onOpenPreferences = { nav.push(Route.Preferences(it)) },
                     onOpenBackup = { nav.push(Route.Backup) },
                     onOpenStorage = { nav.push(Route.Storage) },
                     onOpenMcp = { nav.push(Route.Mcp) },
@@ -542,11 +598,14 @@ fun MainNavigation(modifier: Modifier = Modifier) {
             entry<Route.ChatStorage>(metadata = pane) { route ->
                 chat.estuary.ui.settings.ChatStorageScreen(route.accountId, route.chatId, route.title, onBack = nav::pop)
             }
-            entry<Route.Preferences>(metadata = pane) {
-                PreferencesScreen(onBack = nav::pop)
+            entry<Route.Preferences>(metadata = pane) { route ->
+                PreferencesScreen(route.section, onBack = nav::pop)
             }
             entry<Route.About>(metadata = pane) {
-                AboutScreen(onBack = nav::pop, onOpenLicenses = { nav.push(Route.Licenses) })
+                AboutScreen(onBack = nav::pop, onOpenLicenses = { nav.push(Route.Licenses) }, onReport = { nav.push(Route.Report()) })
+            }
+            entry<Route.Report>(metadata = pane) { route ->
+                ReportScreen(route.crash, onBack = nav::pop)
             }
             entry<Route.Licenses>(metadata = pane) {
                 LicensesScreen(onBack = nav::pop)
@@ -608,8 +667,16 @@ fun MainNavigation(modifier: Modifier = Modifier) {
                     onOpenSessions = { nav.push(Route.MatrixSessions(route.accountId)) },
                 )
             }
+            entry<Route.VerifyAfterSignIn>(metadata = pane) { route ->
+                SecurityScreen(accountId = route.accountId, onBack = nav::pop, afterSignIn = true)
+            }
             entry<Route.MatrixSessions>(metadata = pane) { route ->
-                SessionsScreen(accountId = route.accountId, onBack = nav::pop)
+                SessionsScreen(
+                    accountId = route.accountId,
+                    onBack = nav::pop,
+                    onVerify = { openSecurity(route.accountId) },
+                    signOut = route.signOut,
+                )
             }
             entry<Route.MatrixNotifications>(metadata = pane) { route ->
                 NotificationSettingsScreen(accountId = route.accountId, onBack = nav::pop)

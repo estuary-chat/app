@@ -6,6 +6,7 @@ import chat.estuary.core.EventContent
 import chat.estuary.core.MediaKind
 import chat.estuary.core.MembershipChange
 import chat.estuary.core.MessageBody
+import chat.estuary.core.UndecryptableReason
 import chat.estuary.core.StateChange
 import chat.estuary.platform.localLongDateText
 import chat.estuary.platform.localShortDateText
@@ -98,7 +99,17 @@ fun messageBodyUiText(body: MessageBody): UiText = when (body) {
         Res.string.content_scheduled_later.with()
     }
     is MessageBody.Redacted -> Res.string.content_redacted.with()
-    is MessageBody.UnableToDecrypt -> Res.string.content_unable_to_decrypt.with()
+    is MessageBody.UnableToDecrypt -> when (body.reason) {
+        UndecryptableReason.WAITING -> Res.string.content_unable_to_decrypt
+        UndecryptableReason.BEFORE_JOINING -> Res.string.content_utd_before_joining
+        UndecryptableReason.NEEDS_VERIFICATION -> Res.string.content_utd_needs_verification
+        UndecryptableReason.NO_BACKUP -> Res.string.content_utd_no_backup
+        UndecryptableReason.ONLY_VERIFIED_DEVICES -> Res.string.content_utd_only_verified
+        UndecryptableReason.NOT_SHARED -> Res.string.content_utd_not_shared
+        UndecryptableReason.SENDER_CHANGED -> Res.string.content_utd_sender_changed
+        UndecryptableReason.SENDER_UNVERIFIED -> Res.string.content_utd_sender_unverified
+        UndecryptableReason.MALFORMED -> Res.string.content_utd_malformed
+    }.with()
     is MessageBody.Unsupported -> whatsAppPlaceholder(body.eventType) ?: Res.string.content_unsupported.with()
     is MessageBody.Event -> Res.string.content_event.with(body.event.name)
 }

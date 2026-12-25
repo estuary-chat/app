@@ -139,16 +139,16 @@ fun BackgroundAccessRows() {
         }
     }
     ListItem(
-        headlineContent = { Text(stringResource(Res.string.settings_notifications)) },
         supportingContent = {
             Text(stringResource(if (notificationsOn) Res.string.settings_notifications_on else Res.string.settings_notifications_off))
         },
         leadingContent = { Icon(Icons.Default.Notifications, contentDescription = null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { open(context.notificationSettingsIntent()) },
-    )
+    ) {
+        Text(stringResource(Res.string.settings_notifications))
+    }
     ListItem(
-        headlineContent = { Text(stringResource(Res.string.settings_battery)) },
         supportingContent = {
             Text(stringResource(if (unrestricted) Res.string.settings_battery_on else Res.string.settings_battery_off))
         },
@@ -163,7 +163,9 @@ fun BackgroundAccessRows() {
                 },
             )
         },
-    )
+    ) {
+        Text(stringResource(Res.string.settings_battery))
+    }
 }
 
 private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"

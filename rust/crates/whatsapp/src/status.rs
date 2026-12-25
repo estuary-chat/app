@@ -1,5 +1,5 @@
 //! WhatsApp Status: the user's contacts' status updates (stories) of the last 24 hours and the
-//! user's own, only with Preferences › WhatsApp Status on (see `updates`).
+//! user's own, only with Settings › WhatsApp › Status on (see `updates`).
 //!
 //! Updates arrive like messages, in `status@broadcast` from their author, and are kept in
 //! `statuses` until they're a day old. Seeing one sends WhatsApp's seen receipt to its author,

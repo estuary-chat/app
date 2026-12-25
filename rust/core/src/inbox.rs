@@ -25,8 +25,9 @@ use tracing::warn;
 
 use crate::{
     api::types::{
-        ChatKind, ChatRef, ChatSummary, InboxListener, InboxPage, InboxQuery, MessageSearchHit,
-        MessageSearchPage, NetworkKind, SpaceListListener, SpaceSummary, StarredMessage,
+        ChatKind, ChatRef, ChatSummary, InboxListener, InboxPage, InboxQuery, MessageBody,
+        MessageSearchHit, MessageSearchPage, NetworkKind, SpaceListListener, SpaceSummary,
+        StarredMessage, UndecryptableReason,
     },
     error::CoreError,
     networks::{Network, NetworkSpace, StarChange},
@@ -125,6 +126,8 @@ pub(crate) struct Inbox {
     db: Database,
     /// Bumped after every write that changed something; subscriptions query again.
     version: watch::Sender<u64>,
+    /// Bumped with it for a change the user just made: subscriptions query again at once.
+    urgent: watch::Sender<u64>,
 }
 
 impl Inbox {
@@ -133,11 +136,32 @@ impl Inbox {
         Ok(Arc::new(Self {
             db: Database::open_blocking(path, MIGRATIONS)?,
             version: watch::channel(0).0,
+            urgent: watch::channel(0).0,
         }))
     }
 
     fn changed(&self) {
         self.version.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    /// Shows a chat as read right away, ahead of its network's own update (which says the same).
+    pub(crate) async fn mark_read(&self, chat: ChatRef) -> Result<(), CoreError> {
+        let changed = self
+            .db
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE chats SET unread_count = 0, mention_count = 0, marked_unread = 0
+                     WHERE account_id = ?1 AND chat_id = ?2
+                       AND (unread_count > 0 OR mention_count > 0 OR marked_unread)",
+                    [&chat.account_id, &chat.id],
+                )
+            })
+            .await?;
+        if changed > 0 {
+            self.urgent.send_modify(|v| *v = v.wrapping_add(1));
+            self.changed();
+        }
+        Ok(())
     }
 
     /// Keeps the index equal to the chats and spaces of the accounts in `accounts` until the
@@ -183,10 +207,12 @@ impl Inbox {
     {
         let inbox = self.clone();
         let mut version = self.version.subscribe();
+        let mut urgent = self.urgent.subscribe();
         runtime::handle().spawn(async move {
             let mut last: Option<T> = None;
             loop {
                 version.mark_unchanged();
+                urgent.mark_unchanged();
                 match inbox.db.call(query.clone()).await {
                     Ok(value) if last.as_ref() != Some(&value) => {
                         deliver(value.clone());
@@ -198,7 +224,10 @@ impl Inbox {
                 if version.changed().await.is_err() {
                     return;
                 }
-                tokio::time::sleep(REFRESH_DELAY).await;
+                tokio::select! {
+                    () = tokio::time::sleep(REFRESH_DELAY) => {}
+                    _ = urgent.changed() => {}
+                }
             }
         })
     }
@@ -816,6 +845,16 @@ fn escape_like(text: &str) -> String {
     escaped
 }
 
+/// The body of a starred message as it was kept. Before 0.10 an undecryptable one was a bare name.
+fn starred_body(json: &str) -> Option<MessageBody> {
+    if json == "\"UnableToDecrypt\"" {
+        return Some(MessageBody::UnableToDecrypt {
+            reason: UndecryptableReason::Waiting,
+        });
+    }
+    serde_json::from_str(json).ok()
+}
+
 /// Starred and hidden messages.
 impl Inbox {
     /// The first `limit` chats matching `query`, once (no subscription).
@@ -824,6 +863,21 @@ impl Inbox {
             .call(move |conn| page(conn, &query, limit))
             .await
             .map_err(|e| CoreError::storage(format!("cannot read the chat list: {e}")))
+    }
+
+    /// The chats' and spaces' names (to take them out of a log), and whether each is a person's.
+    pub(crate) async fn names(&self) -> Result<Vec<(String, bool)>, CoreError> {
+        self.db
+            .call(|conn| {
+                conn.prepare(
+                    "SELECT DISTINCT name, is_direct FROM chats
+                     UNION SELECT DISTINCT name, 0 FROM spaces",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+            })
+            .await
+            .map_err(|e| CoreError::storage(format!("cannot read the chats' names: {e}")))
     }
 
     pub(crate) async fn star(&self, message: StarredMessage) -> Result<(), CoreError> {
@@ -911,7 +965,7 @@ impl Inbox {
                                 sender_name,
                                 is_own,
                                 timestamp_ms: u64::try_from(ts).unwrap_or(0),
-                                body: serde_json::from_str(&body).ok()?,
+                                body: starred_body(&body)?,
                             })
                         },
                     )
@@ -1108,6 +1162,9 @@ mod tests {
         async fn respond_to_invite(&self, _: &str, _: bool) -> Result<(), CoreError> {
             Err(CoreError::unsupported("fake"))
         }
+        async fn mark_chat_read(&self, _: &str) -> Result<(), CoreError> {
+            Err(CoreError::unsupported("fake"))
+        }
     }
 
     /// Waits until the index holds exactly `expected` (by id, in inbox order).
@@ -1122,6 +1179,30 @@ mod tests {
             "index holds {:?}, expected {expected:?}",
             ids(inbox, InboxQuery::default()).await
         );
+    }
+
+    #[tokio::test]
+    async fn a_chat_read_here_shows_so_ahead_of_its_network() {
+        let inbox = inbox("read");
+        let mut state = Indexed::default();
+        let unread = vec![chat("mx", "!a", "A", Some(30), 3)];
+        inbox.write_chats(&"mx".into(), unread.clone(), &mut state).await.unwrap();
+        let mut urgent = inbox.urgent.subscribe();
+        inbox.mark_read(unread[0].chat.clone()).await.unwrap();
+        assert!(urgent.has_changed().unwrap());
+        urgent.mark_unchanged();
+        // The network says the same as before once more (its own update is on the way): still read.
+        inbox.write_chats(&"mx".into(), unread.clone(), &mut state).await.unwrap();
+        let page = inbox.chats(InboxQuery::default(), 10).await.unwrap();
+        assert_eq!(page.chats[0].unread_count, 0);
+        // Read already: nothing to tell anyone.
+        inbox.mark_read(unread[0].chat.clone()).await.unwrap();
+        assert!(!urgent.has_changed().unwrap());
+        // A new message makes it unread again.
+        let more = vec![chat("mx", "!a", "A", Some(40), 1)];
+        inbox.write_chats(&"mx".into(), more, &mut state).await.unwrap();
+        let page = inbox.chats(InboxQuery::default(), 10).await.unwrap();
+        assert_eq!(page.chats[0].unread_count, 1);
     }
 
     #[tokio::test]

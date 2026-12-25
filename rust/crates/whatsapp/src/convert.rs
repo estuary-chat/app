@@ -12,7 +12,9 @@ use super::messages::{
     StoredBody, StoredContact, StoredLinkPreview, StoredMedia, StoredMediaInfo, StoredMentions,
     StoredResponse, StoredRsvp,
 };
-use estuary_base::api::types::{MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo};
+use estuary_base::api::types::{
+    MediaInfo, MediaKind, MessageBody, PollAnswer, PollInfo, UndecryptableReason,
+};
 
 /// Separates the parts of a WhatsApp media source: `[t␟]chat␟id`.
 pub(crate) const SEP: char = '\u{1f}';
@@ -801,8 +803,9 @@ fn poll(base: &wa::Message) -> Option<StoredBody> {
 ///   `groupRootKeyShare`, `rootSecretDistributeMessage`) and metadata (`messageContextInfo`,
 ///   `statusLinkPreviewMetadata`); changes to other messages (reactions, also encrypted ones;
 ///   poll votes and added answers; pins; keep-in-chat; event responses; encrypted edits
-///   whatsapp-rust couldn't open; cancelled location requests; split bill updates); comments on
-///   channel and announcement posts; an album's header (its photos are messages of their own);
+///   whatsapp-rust couldn't open; cancelled location requests; split bill updates); the envelope
+///   of a comment that couldn't be opened (one that could is the message inside it, stored as an
+///   answer to its post: see `comments`); an album's header (its photos are messages of their own);
 ///   sticker and history syncs (`stickerSyncRmrMessage`, `messageHistoryBundle`,
 ///   `messageHistoryNotice`); call log entries (`callLogMesssage`: calls come from WhatsApp's own
 ///   call history, see `call_log`); chat privacy settings (`limitSharingMessage`,
@@ -1027,7 +1030,9 @@ pub(crate) fn message_body(body: &StoredBody, at: Option<(&str, &str)>) -> Messa
                 },
             }
         }
-        StoredBody::Pending => MessageBody::UnableToDecrypt,
+        StoredBody::Pending => MessageBody::UnableToDecrypt {
+            reason: UndecryptableReason::Waiting,
+        },
         StoredBody::Location {
             latitude,
             longitude,

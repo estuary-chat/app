@@ -1,7 +1,6 @@
 package chat.estuary.ui.inbox
 
 import androidx.compose.runtime.getValue
-import chat.estuary.app.LocalApp
 import org.jetbrains.compose.resources.stringResource
 import chat.estuary.resources.*
 import androidx.compose.foundation.background
@@ -30,24 +29,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import chat.estuary.core.ChatSummary
 import chat.estuary.core.CoreException
+import chat.estuary.core.CoreHolder
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.SpaceSummary
 import chat.estuary.core.spacesFlow
+import chat.estuary.ui.common.coreViewModel
 import chat.estuary.ui.common.identityColor
 import chat.estuary.ui.common.initialsOf
 import chat.estuary.ui.media.rememberAvatarPath
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 
 // The space (Matrix) or community (WhatsApp) of each chat in the chat list, like WhatsApp shows a
 // group's community: a small rounded square on the avatar and the name after the chat's
-// (Settings › Preferences › Show spaces in the chat list).
+// (Settings › Chat list › Show spaces in the chat list).
 
 /** Spaces and communities are rounded squares, as in the Spaces tab. */
 private val SpaceBadgeShape = RoundedCornerShape(percent = 28)
@@ -75,21 +80,24 @@ fun rememberChatSpaces(enabled: Boolean): Map<String, SpaceSummary> {
     return remember(current) { chatSpaceMap(current) }
 }
 
+/**
+ * All spaces and communities of all accounts, kept while the user is on another tab or in a chat:
+ * coming back, the first frame has them. (Starting empty each time, the list was drawn without its
+ * groups and tags first, then again with them, and lost its place.)
+ */
+class ChatSpacesViewModel(holder: CoreHolder) : ViewModel() {
+    val spaces: StateFlow<List<SpaceSummary>> = flow { emitAll(holder.get().spacesFlow()) }
+        // Only decoration: without spaces the list still works.
+        .catch { e -> if (e is CoreException) emit(emptyList()) else throw e }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+}
+
 /** All spaces and communities of all accounts, kept current; empty (nothing subscribed) while off. */
 @Composable
 fun rememberSpaces(enabled: Boolean): List<SpaceSummary> {
-    val app = LocalApp.current
-    val spaces = remember(enabled) {
-        if (!enabled) {
-            flowOf(emptyList())
-        } else {
-            flow { emitAll(app.core.get().spacesFlow()) }
-                // Only decoration: without spaces the list still works.
-                .catch { e -> if (e is CoreException) emit(emptyList()) else throw e }
-        }
-    }
-    val current by spaces.collectAsStateWithLifecycle(emptyList())
-    return current
+    if (!enabled) return emptyList()
+    val spaces by coreViewModel { ChatSpacesViewModel(it) }.spaces.collectAsStateWithLifecycle()
+    return spaces
 }
 
 /** [chat]'s space from a [rememberChatSpaces] map; `null` for direct chats and chats in none. */

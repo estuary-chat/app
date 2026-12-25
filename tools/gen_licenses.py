@@ -27,7 +27,7 @@ APPS = {
                 ['x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
                  'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
                  'x86_64-apple-darwin', 'aarch64-apple-darwin'],
-                # The core, and the extensions' web views (the helper program, or the library on macOS).
+                # The core, and the widgets' web views (the helper program, or the library on macOS).
                 ['estuary-core', 'estuary-webview']),
 }
 LICENSE_FILE = re.compile(r'^(licen[cs]e|copying|notice|copyright)', re.I)

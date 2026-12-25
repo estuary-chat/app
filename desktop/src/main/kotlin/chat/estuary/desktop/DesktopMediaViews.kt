@@ -20,7 +20,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import chat.estuary.ui.common.ValueSlider
 import chat.estuary.app.LocalApp
 import chat.estuary.platform.FullScreenDialog
 import chat.estuary.resources.Res
@@ -196,7 +196,7 @@ internal object DesktopMediaViews : MediaViews {
                 }
             }
             Text(player.positionText, color = Color.White, style = MaterialTheme.typography.labelMedium)
-            Slider(
+            ValueSlider(
                 value = player.sliderPos,
                 valueRange = 0f..SLIDER_MAX,
                 onValueChange = { player.seekStart(it) },

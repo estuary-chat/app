@@ -239,7 +239,7 @@ pub struct TimelineEvent {
     pub can_delete: bool,
     /// The sender's avatar, for [`crate::api::EstuaryCore::load_avatar`].
     pub sender_avatar: Option<String>,
-    /// Replies in a thread started at this message (Matrix).
+    /// Replies in a thread started at this message (Matrix; WhatsApp announcements).
     pub thread: Option<ThreadInfo>,
     /// The thread this message is a reply in (its first message's event id); the chat itself
     /// leaves these out, the thread shows them.
@@ -281,7 +281,7 @@ pub struct ForwardSource {
     pub event_id: String,
 }
 
-/// A thread's summary on its first message.
+/// A thread's summary on its first message (Matrix threads; replies to WhatsApp announcements).
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
 pub struct ThreadInfo {
     pub replies: u32,
@@ -533,6 +533,14 @@ pub struct ChatDetails {
     /// the other person's own picture.
     #[uniffi(default = false)]
     pub has_own_avatar: bool,
+    /// The user isn't in it any more (a WhatsApp group they left or were removed from): it can
+    /// be read, but nothing can be sent.
+    #[uniffi(default = false)]
+    pub has_left: bool,
+    /// Its messages are answered in threads, by everyone, even where only admins may post (a
+    /// WhatsApp community's announcements).
+    #[uniffi(default = false)]
+    pub answers_in_threads: bool,
 }
 
 /// A change to a chat's details or settings.
@@ -749,6 +757,39 @@ pub enum EventContent {
     State { change: StateChange },
 }
 
+/// Why a message can't be read (yet).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    estuary_ffi::Enum,
+)]
+pub enum UndecryptableReason {
+    /// Its key should still come, or nobody knows why it doesn't.
+    #[default]
+    Waiting,
+    /// Sent before the user was in the chat.
+    BeforeJoining,
+    /// Sent before this device signed in: verifying it brings the keys.
+    NeedsVerification,
+    /// Sent before this device signed in, and the account's keys aren't backed up.
+    NoBackup,
+    /// The sender only shares keys with verified devices, and this one isn't.
+    OnlyVerifiedDevices,
+    /// The sender's app didn't share the key with this device.
+    NotShared,
+    /// The sender was verified, and their identity changed since.
+    SenderChanged,
+    /// Sent from a device its owner didn't verify.
+    SenderUnverified,
+    Malformed,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, estuary_ffi::Enum)]
 pub enum MessageBody {
     /// `html`: formatting as a safe HTML subset (sanitized; never scripts or arbitrary tags),
@@ -798,7 +839,10 @@ pub enum MessageBody {
         contacts: Vec<ContactCard>,
     },
     Redacted,
-    UnableToDecrypt,
+    UnableToDecrypt {
+        #[serde(default)]
+        reason: UndecryptableReason,
+    },
     Unsupported {
         event_type: String,
     },
@@ -1728,15 +1772,53 @@ pub struct MessageSearchPage {
     pub next_before_ms: Option<u64>,
 }
 
+// --- The project's site ---------------------------------------------------------------------------
+
+/// Widgets of one kind that Estuary's site offers for Matrix rooms.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct GalleryGroup {
+    pub title: String,
+    pub widgets: Vec<GalleryWidget>,
+}
+
+/// A widget Estuary's site offers.
+#[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
+pub struct GalleryWidget {
+    /// Its short name on the site ("ludo").
+    pub name: String,
+    pub title: String,
+    pub about: String,
+    /// For games: how many can play, in words.
+    pub players: Option<String>,
+    /// SVG path data in a `0 -960 960 960` box.
+    pub icon: Option<String>,
+    /// What to add to the room, with the placeholders clients fill in.
+    pub address: String,
+    /// A page to try it on.
+    pub page: Option<String>,
+}
+
 // --- Matrix verification and recovery ----------------------------------------------------------
 
 /// Whether this device is verified (cross-signed by the user).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
 pub enum DeviceVerification {
-    /// Not known yet, or the account has no cross-signing identity.
+    /// Not known yet (still asking the server, or offline).
     Unknown,
+    /// The account never set up encryption: it has no cross-signing identity to verify with.
+    NoIdentity,
     Verified,
     Unverified,
+}
+
+/// Another of the user's sessions, as far as encryption goes.
+#[derive(Debug, Clone, PartialEq, Eq, estuary_ffi::Record)]
+pub struct OtherDevice {
+    pub device_id: String,
+    /// What the device calls itself, like "Element on Windows".
+    pub name: Option<String>,
+    /// Verified by the user (signed with the account's identity).
+    pub verified: bool,
 }
 
 /// Whether the account's secrets and message keys are backed up behind a recovery key.
@@ -1757,6 +1839,9 @@ pub struct SecurityState {
     pub recovery: RecoveryStatus,
     /// Another verified session exists that could verify this one.
     pub can_verify_with_other_device: bool,
+    /// The user's other sessions that can read encrypted messages. Empty while `verification`
+    /// is `Unknown`.
+    pub other_devices: Vec<OtherDevice>,
 }
 
 /// One of the seven emojis to compare.
@@ -1823,7 +1908,7 @@ pub struct IncomingMessage {
 pub struct PushTarget {
     /// The push gateway's name for the app: Firebase or UnifiedPush delivery.
     pub app_id: String,
-    /// The device's push address: a Firebase token, or a UnifiedPush endpoint.
+    /// The device's push address: a Firebase installation id, or a UnifiedPush endpoint.
     pub pushkey: String,
     /// The push gateway the server calls (`…/_matrix/push/v1/notify`).
     pub gateway_url: String,
@@ -1940,7 +2025,7 @@ pub struct ChannelDetails {
     pub muted: bool,
 }
 
-/// What kind of room widget ("extension") it is, for how the app opens it.
+/// What kind of room widget it is, for how the app opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, estuary_ffi::Enum)]
 pub enum WidgetKind {
     /// A web page the app shows (with the widget API).
@@ -1951,7 +2036,7 @@ pub enum WidgetKind {
     Call,
 }
 
-/// A widget in a Matrix room (shown as an "extension"), from the room's
+/// A widget in a Matrix room, from the room's
 /// `im.vector.modular.widgets` (or `m.widget`) state.
 #[derive(Debug, Clone, PartialEq, estuary_ffi::Record)]
 pub struct RoomWidget {
@@ -1988,6 +2073,9 @@ pub struct WidgetClient {
     pub client_id: String,
     /// `light` or `dark`.
     pub theme: String,
+    /// The app's colours (`$chat.estuary.client_colors`): 29 of its Material scheme's, as
+    /// `RRGGBB` joined with dots, in the order our widgets read them.
+    pub colors: String,
     /// A language tag (`en-GB`).
     pub language: String,
     /// The page that holds the widget's frame.

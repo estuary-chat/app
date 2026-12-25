@@ -33,7 +33,7 @@ internal class WidgetHostSession internal constructor(
         fun onEnded(session: WidgetHostSession)
     }
 
-    /** Shown by the page when the app closes the extension (and when the app can't be reached). */
+    /** Shown by the page when the app closes the widget (and when the app can't be reached). */
     @Volatile
     var closedText: String = "Closed."
 

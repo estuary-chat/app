@@ -167,12 +167,11 @@ impl CommunityView {
         let mut children = Vec::with_capacity(groups.len());
         for group in groups {
             let id = group.id.clone();
-            let joined = network
-                .store
-                .chat(&id)
-                .await?
-                .is_some_and(|c| c.latest.is_some())
-                || network.joined_groups().contains(&id);
+            let listed = network.joined_groups().contains(&id);
+            let joined = match network.store.chat(&id).await? {
+                Some(chat) => !chat.has_left && (listed || chat.latest.is_some()),
+                None => listed,
+            };
             children.push(SpaceChild {
                 chat: ChatRef {
                     account_id: network.handle.id().to_string(),

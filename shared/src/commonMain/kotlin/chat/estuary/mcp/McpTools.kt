@@ -354,7 +354,7 @@ class McpTools(
         ) {
             val chat = chat()
             nameOf(chat)
-            withTimeline(chat) { it.markAsRead() }
+            app.core.get().markChatRead(chat)
             buildJsonObject { put("done", true) }
         },
         Tool(

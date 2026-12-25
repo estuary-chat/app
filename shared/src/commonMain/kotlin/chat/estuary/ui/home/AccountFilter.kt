@@ -47,17 +47,15 @@ fun AccountFilterSheet(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
             ListItem(
-                headlineContent = { Text(stringResource(Res.string.filter_all_accounts)) },
                 leadingContent = { Icon(Icons.Default.AccountCircle, null, Modifier.size(40.dp)) },
                 trailingContent = { if (current == null) Icon(Icons.Default.Check, null) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable { onPick(null) }.padding(horizontal = 8.dp),
-            )
+            ) {
+                Text(stringResource(Res.string.filter_all_accounts))
+            }
             accounts.forEach { account ->
                 ListItem(
-                    headlineContent = {
-                        Text(accountName(account), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
                     supportingContent = {
                         Text(
                             if (accountName(account) != account.userId) account.userId else networkName(account.network),
@@ -71,7 +69,9 @@ fun AccountFilterSheet(
                     trailingContent = { if (current == account.id) Icon(Icons.Default.Check, null) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { onPick(account.id) }.padding(horizontal = 8.dp),
-                )
+                ) {
+                    Text(accountName(account), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

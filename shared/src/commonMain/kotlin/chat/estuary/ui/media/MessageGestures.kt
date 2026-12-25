@@ -17,7 +17,10 @@ class MessageGestures(
     val selecting: Boolean,
     val onLongPress: () -> Unit,
     val onToggleSelect: () -> Unit,
-)
+) {
+    /** What a right-click does on the link the mouse is over now; `null`: it's over none. */
+    var linkUnderMouse: (() -> Unit)? = null
+}
 
 val LocalMessageGestures = compositionLocalOf<MessageGestures?> { null }
 

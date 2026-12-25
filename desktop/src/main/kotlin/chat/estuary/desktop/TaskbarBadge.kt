@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import chat.estuary.core.ChatSummary
 import chat.estuary.prefs.TaskbarBadge
+import kotlinx.coroutines.flow.flowOf
 import java.awt.Color
 import java.awt.Font
 import java.awt.RenderingHints
@@ -28,23 +29,27 @@ internal data class UnreadTotals(val chats: Int = 0, val messages: Int = 0) {
 
 /**
  * The unread count on the main window's taskbar button (Windows: a badge over the icon), the Dock
- * icon (macOS) or the launcher icon (Linux desktops that show counts), as Preferences ›
+ * icon (macOS) or the launcher icon (Linux desktops that show counts), as Settings ›
  * Notifications says ([TaskbarBadge]). Set again whenever the window shows: Windows forgets it
- * while the button is gone (the window in the tray).
+ * while the button is gone (the window in the tray). The unread chats are followed only while the
+ * window shows (also minimised) and the badge is on.
  */
 @Composable
 internal fun TaskbarBadgeEffect(app: DesktopApp, window: Window, shown: Boolean) {
     val prefs by app.prefs.prefs.collectAsState()
-    val totals by app.unreadTotals.collectAsState()
-    LaunchedEffect(prefs.taskbarBadge, totals, shown) {
+    val badge = prefs.taskbarBadge
+    LaunchedEffect(badge, shown) {
         if (!shown) return@LaunchedEffect
-        val count = when (prefs.taskbarBadge) {
-            TaskbarBadge.UnreadChats -> totals.chats
-            TaskbarBadge.UnreadMessages -> totals.messages
-            TaskbarBadge.Dot -> if (totals.chats > 0) DOT else 0
-            TaskbarBadge.Off -> 0
+        val unread = if (badge == TaskbarBadge.Off) flowOf(UnreadTotals()) else app.unreadTotals
+        unread.collect { totals ->
+            val count = when (badge) {
+                TaskbarBadge.UnreadChats -> totals.chats
+                TaskbarBadge.UnreadMessages -> totals.messages
+                TaskbarBadge.Dot -> if (totals.chats > 0) DOT else 0
+                TaskbarBadge.Off -> 0
+            }
+            SwingUtilities.invokeLater { val _ = runCatching { setBadge(window, count, totals.chats) } }
         }
-        SwingUtilities.invokeLater { val _ = runCatching { setBadge(window, count, totals.chats) } }
     }
 }
 

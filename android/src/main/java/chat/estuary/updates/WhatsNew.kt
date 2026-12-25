@@ -14,8 +14,7 @@ import kotlinx.coroutines.launch
 
 /**
  * This version's notes ("what's new", bundled from `changelog/<version>.md`): shown once after
- * updating, and from Settings › About. Estuary has no update checks of its own: updates come from
- * Google Play.
+ * updating, and from Settings › About. (Newer versions are [UpdateChecks].)
  */
 class WhatsNew(private val app: EstuaryApplication) : ReleaseNotes {
     private val stored = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

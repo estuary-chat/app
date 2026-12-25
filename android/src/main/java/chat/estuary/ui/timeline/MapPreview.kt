@@ -48,7 +48,7 @@ import kotlin.coroutines.resume
 /**
  * Maps: MapLibre drawing OpenFreeMap's vector tiles (light or dark with the app's theme). No key,
  * no account, no limits; the tile server sees the area looked at and the phone's address, which
- * is why Settings › Preferences › Map previews can turn the small maps in chats off.
+ * is why Settings › Links › Map previews can turn the small maps in chats off.
  */
 object Maps {
 

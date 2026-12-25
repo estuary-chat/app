@@ -1,12 +1,15 @@
 package chat.estuary.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
@@ -23,17 +26,18 @@ import chat.estuary.resources.Res
 import chat.estuary.resources.prefs_notification_hidden_text
 import chat.estuary.sharedString
 import chat.estuary.ui.common.currentAccountLooks
+import java.util.concurrent.ConcurrentHashMap
 
 /** What happened when the user asked to open a chat as a bubble. */
 enum class BubbleResult {
     /** The bubble opens. */
     Shown,
 
-    /** Posted, but Android only bubbles it once the user allows bubbles for this conversation. */
-    NeedsConversationApproval,
+    /** Android first wants the user's yes: the chat's notification, just posted, says how. */
+    NeedsApproval,
 
-    /** Notifications or bubbles are switched off for the app; the user has to allow them first. */
-    Blocked,
+    /** Notifications are switched off for the app, and bubbles need them. */
+    NotificationsOff,
 }
 
 /**
@@ -83,6 +87,7 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
         silent: Boolean,
         chatIcon: IconCompat?,
     ) {
+        hintedAt.remove(target.key)
         post(target, lines, unreadCount, openBubble = false, silent = silent, chatIcon = chatIcon)
     }
 
@@ -103,12 +108,42 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
         emptyList()
     }
 
-    /** Cancels the chat's notification, unless it backs a bubble (cancelling would close it). */
+    /** When chats were told how to open their bubble ([openBubble]), by [ChatTarget.key]. */
+    private val hintedAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Cancels the chat's notification. One that backs a bubble only leaves the shade, as cancelling
+     * it would close the bubble; and one that just said how to open the bubble stays a while, for
+     * the user goes back through the chat to get to it.
+     */
     override fun cancelUnlessBubbled(target: ChatTarget) {
-        val bubbled = platform.activeNotifications.any {
-            it.tag == target.key && it.notification.flags and android.app.Notification.FLAG_BUBBLE != 0
+        val bubbled = platform.activeNotifications.firstOrNull {
+            it.tag == target.key && it.notification.flags and Notification.FLAG_BUBBLE != 0
         }
-        if (!bubbled) cancel(target)
+        val hinted = hintedAt[target.key]
+        when {
+            bubbled != null -> hideBehindBubble(bubbled)
+            hinted != null && SystemClock.elapsedRealtime() - hinted < HINT_KEPT_MS -> return
+            else -> cancel(target)
+        }
+        hintedAt.remove(target.key)
+    }
+
+    /** Posts a bubble's notification again as it is, quietly and out of the shade. */
+    private fun hideBehindBubble(posted: StatusBarNotification) {
+        val bubble = posted.notification.bubbleMetadata ?: return
+        if (bubble.isNotificationSuppressed) return
+        val hidden = Notification.BubbleMetadata.Builder(bubble.intent ?: return, bubble.icon ?: return)
+            .setDesiredHeightResId(R.dimen.bubble_height)
+            .setSuppressNotification(true)
+            .build()
+        notify(posted.tag) {
+            Notification.Builder.recoverBuilder(context, posted.notification)
+                .setBubbleMetadata(hidden)
+                .setOnlyAlertOnce(true)
+                .setNumber(0)
+                .build()
+        }
     }
 
     /**
@@ -116,21 +151,24 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
      * [lines] are shown if the bubble collapses into a notification.
      */
     fun openBubble(target: ChatTarget, lines: List<NotificationLine<IconCompat>>, chatIcon: IconCompat? = null): BubbleResult {
-        if (!canPost() || platform.bubblePreference == NotificationManager.BUBBLE_PREFERENCE_NONE ||
-            platform.getNotificationChannel(CHANNEL_MESSAGES)?.canBubble() == false
-        ) {
-            return BubbleResult.Blocked
-        }
-        post(target, lines, unreadCount = 0, openBubble = true, chatIcon = chatIcon)
-        val conversation = platform.getNotificationChannel(CHANNEL_MESSAGES, target.key)
-        val allowed = when (platform.bubblePreference) {
+        if (!canPost()) return BubbleResult.NotificationsOff
+        // The chat's own channel, which it has once the user changed something about it. Without
+        // one this is the messages channel, whose canBubble() says no until the user touches that
+        // switch, whatever the app's setting: it says nothing here.
+        val conversation = platform.getNotificationChannel(CHANNEL_MESSAGES, target.key)?.takeIf { it.conversationId != null }
+        val allowed = platform.areBubblesEnabled() && when (platform.bubblePreference) {
             NotificationManager.BUBBLE_PREFERENCE_ALL -> conversation?.canBubble() != false
             // "Selected conversations": only a conversation the user has bubbled before.
-            else -> conversation?.conversationId != null && conversation.canBubble()
+            NotificationManager.BUBBLE_PREFERENCE_SELECTED -> conversation?.canBubble() == true
+            else -> false
         }
-        if (allowed) return BubbleResult.Shown
-        // Android first wants the user to tap the bubble button on the chat's notification: show
-        // one now, saying so, instead of waiting for the next message.
+        if (allowed) {
+            post(target, lines, unreadCount = 0, openBubble = true, chatIcon = chatIcon)
+            return BubbleResult.Shown
+        }
+        // Android first wants the user to tap the bubble button on the chat's notification: put one
+        // in the shade now, saying so, instead of waiting for the next message. Quietly: the user
+        // is right here, and it isn't news.
         val hintText = context.getString(R.string.bubble_tap_button)
         val hint = NotificationLine<IconCompat>(
             text = hintText,
@@ -140,8 +178,9 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
             // Not a message: shown even with message text hidden.
             hiddenText = hintText,
         )
-        post(target, lines + hint, unreadCount = 0, openBubble = false, silent = false, chatIcon = chatIcon)
-        return BubbleResult.NeedsConversationApproval
+        hintedAt[target.key] = SystemClock.elapsedRealtime()
+        post(target, lines + hint, unreadCount = 0, openBubble = false, silent = true, chatIcon = chatIcon)
+        return BubbleResult.NeedsApproval
     }
 
     private fun canPost(): Boolean =
@@ -161,7 +200,7 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
         val chatIcon = chatIcon ?: avatarIcon(target.name, target.chat.id)
         val shortcut = target.pushShortcut(context, chatIcon)
 
-        // Settings › Preferences › Hide message text: who wrote, not what. The text is replaced
+        // Settings › Notifications › Hide message text: who wrote, not what. The text is replaced
         // here, as it is posted, so the setting applies to every update at once.
         val app = context.applicationContext as EstuaryApplication
         val hideText = app.prefs.current.hideNotificationText
@@ -253,8 +292,12 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
             // Which chat, for [posted] after the app restarts.
             .addExtras(target.toBundle())
             .build()
+        notify(target.key) { notification }
+    }
+
+    private inline fun notify(tag: String, notification: () -> Notification) {
         try {
-            manager.notify(target.key, NOTIFICATION_ID, notification)
+            manager.notify(tag, NOTIFICATION_ID, notification())
         } catch (_: SecurityException) {
             // The permission was revoked between the check and the call.
         } catch (e: RuntimeException) {
@@ -314,5 +357,7 @@ class ChatNotifier(private val context: Context) : ChatNotifications<IconCompat>
         /** The person key of lines written by Estuary itself. */
         private const val APP_SENDER_KEY = "estuary"
         private const val TAG = "ChatNotifier"
+        /** How long the notification that says how to open a bubble outlasts opening the chat. */
+        private const val HINT_KEPT_MS = 2 * 60_000L
     }
 }

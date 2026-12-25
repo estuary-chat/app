@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import chat.estuary.ui.theme.accentColorScheme
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 // The desktop's own colour is its accent colour (Windows', GNOME's, KDE's); windows draw their own
 // title bars.
@@ -29,20 +30,32 @@ actual fun SystemBarsAppearance(dark: Boolean) = Unit
  * Linux the settings portal's (GNOME 47 and later, KDE Plasma 6), else GNOME's own setting, else
  * KDE's. `null` where there's none.
  */
-internal object SystemAccent {
-    val color: Color? by lazy {
+object SystemAccent {
+    /** Windows' value ([windowsColor]), which the desktop app reads from the registry; set before the first theme. */
+    @Volatile
+    var native: (() -> Int?)? = null
+
+    internal val color: Color? by lazy {
         runCatching {
-            if (System.getProperty("os.name").orEmpty().startsWith("Windows")) windows() else portal() ?: gnome() ?: kde()
+            if (System.getProperty("os.name").orEmpty().startsWith("Windows")) {
+                native?.invoke()?.let { windowsColor(it) }
+            } else {
+                portal() ?: gnome() ?: kde()
+            }
         }.getOrNull()
     }
 
-    /** HKCU\Software\Microsoft\Windows\DWM › AccentColor, a DWORD 0xAABBGGRR. */
-    private fun windows(): Color? {
-        val out = run("reg", "query", "HKCU\\Software\\Microsoft\\Windows\\DWM", "/v", "AccentColor") ?: return null
-        val value = Regex("""AccentColor\s+REG_DWORD\s+0x([0-9a-fA-F]+)""").find(out)?.groupValues?.get(1)?.toLong(16)
-            ?: return null
-        return Color(red = (value and 0xFF).toInt(), green = (value shr 8 and 0xFF).toInt(), blue = (value shr 16 and 0xFF).toInt())
+    /**
+     * Starts reading it on another thread: on Linux programs say it, which can take a while. The
+     * first theme waits for what's left.
+     */
+    fun prepare() {
+        thread(name = "system-accent", isDaemon = true) { val _ = color }
     }
+
+    /** From HKCU\Software\Microsoft\Windows\DWM › AccentColor, a DWORD 0xAABBGGRR. */
+    internal fun windowsColor(value: Int): Color =
+        Color(red = value and 0xFF, green = value shr 8 and 0xFF, blue = value shr 16 and 0xFF)
 
     /**
      * The XDG settings portal's `org.freedesktop.appearance` › `accent-color`: `(r, g, b)`, each

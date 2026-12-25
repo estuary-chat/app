@@ -1,4 +1,4 @@
-//! WhatsApp Channels the user follows, as chats of their own kind (only with Preferences ›
+//! WhatsApp Channels the user follows, as chats of their own kind (only with Settings ›
 //! WhatsApp Channels on, see `updates`).
 //!
 //! Posts come from a channel's admins, unencrypted, and WhatsApp's server keeps them: the newest
@@ -403,7 +403,7 @@ impl MessageStore {
 impl WhatsAppNetwork {
     /// Brings the stored channels in step with the ones the user follows (on any device): new
     /// ones are added with their newest posts, unfollowed ones removed. Nothing without
-    /// Preferences › WhatsApp Channels.
+    /// Settings › WhatsApp › Channels.
     pub async fn sync_channels(&self) -> Result<(), CoreError> {
         if !updates::channels_on() {
             return Ok(());
@@ -520,6 +520,7 @@ impl WhatsAppNetwork {
                     is_group: false,
                     reply_to: None,
                     forwarded: 0,
+                    thread_root: None,
                 };
                 let inserted = self.store.insert(new, unread).await?;
                 // Fetched again after an edit: the stored post takes the new text.
@@ -699,7 +700,7 @@ impl WhatsAppNetwork {
     pub async fn follow_channel(&self, jid: &str) -> Result<(), CoreError> {
         if !updates::channels_on() {
             return Err(CoreError::unsupported(
-                "turn on WhatsApp Channels in Settings › Preferences first",
+                "turn on WhatsApp Channels in Settings › WhatsApp first",
             ));
         }
         let parsed: Jid = jid

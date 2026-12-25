@@ -16,6 +16,7 @@ mod matrix_login;
 mod media_extra;
 pub(crate) mod references_extra;
 mod remote;
+mod reports;
 mod security;
 mod space;
 mod storage;
@@ -937,6 +938,17 @@ impl EstuaryCore {
         runtime::run(async move { shared.accounts.get(&account_id)?.blocked().await }).await
     }
 
+    /// Marks everything in a chat as read. It shows as read at once, in the chat list too; the
+    /// read receipts go out in the background, and later if they can't now.
+    pub async fn mark_chat_read(&self, chat: ChatRef) -> Result<(), CoreError> {
+        let shared = self.shared.clone();
+        runtime::run(async move {
+            shared.accounts.get(&chat.account_id)?.mark_chat_read(&chat.id).await?;
+            shared.inbox.mark_read(chat).await
+        })
+        .await
+    }
+
     /// Marks a chat as unread, or not (synced, like on the phone / other clients).
     pub async fn set_marked_unread(&self, chat: ChatRef, unread: bool) -> Result<(), CoreError> {
         let shared = self.shared.clone();
@@ -1422,19 +1434,20 @@ impl EstuaryCore {
     }
 
     /// Has account `account_id`'s server push to this device at `target` (`None`: stop), in place
-    /// of earlier registrations of `app_ids`. Only Matrix accounts have push; others ignore it.
+    /// of this device's earlier push addresses (`replaces`). Only Matrix accounts have push; others
+    /// ignore it.
     pub async fn set_push(
         &self,
         account_id: String,
         target: Option<types::PushTarget>,
-        app_ids: Vec<String>,
+        replaces: Vec<String>,
     ) -> Result<(), CoreError> {
         let shared = self.shared.clone();
         runtime::run(async move {
             shared
                 .accounts
                 .get(&account_id)?
-                .set_push(target, app_ids)
+                .set_push(target, replaces)
                 .await
         })
         .await
@@ -1649,7 +1662,8 @@ async fn cached_avatar(
                 .ok()
                 .and_then(|t| t.elapsed().ok())
         };
-        if age(&path).is_some_and(|a| a < fresh) {
+        // A Matrix picture never changes (a new one has a new address): once here, it stays.
+        if age(&path).is_some_and(|a| a < fresh || avatar.starts_with("mxc://")) {
             return Ok(Some(path.to_string_lossy().into_owned()));
         }
         if age(&none).is_some_and(|a| a < fresh) {

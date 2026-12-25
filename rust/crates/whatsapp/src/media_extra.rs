@@ -12,7 +12,6 @@ use std::collections::HashSet;
 use rusqlite::params;
 use tracing::{info, warn};
 use whatsapp_rust::{
-    Jid,
     download::MediaType,
     prelude::{MessageBuilderExt as _, MessageExt as _, MessageField, SendOptions, wa},
     protobuf::Message as _,
@@ -96,9 +95,9 @@ impl WhatsAppNetwork {
             .ok_or_else(|| CoreError::not_found("that sticker"))?;
 
         let client = self.client()?;
-        let to: Jid = chat
-            .parse()
-            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let to = self.send_to(chat).await?;
+        // Answering an answer to an announcement: under the same one.
+        let thread_root = self.thread_for(chat, None, reply_to).await?;
         let own = self.own_id().await?;
         let now = chrono::Utc::now();
         let mut sticker = reusable_sticker(&original);
@@ -195,6 +194,7 @@ impl WhatsAppNetwork {
                     is_group: to.is_group(),
                     reply_to: stored_reply,
                     forwarded: 0,
+                    thread_root,
                 },
                 false,
             )

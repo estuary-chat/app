@@ -21,6 +21,10 @@ import org.jetbrains.compose.resources.StringResource
  * [chat.estuary.app.AppServices.platform]. Every method may be called from any thread.
  */
 interface Platform {
+    /** The system and its version ("Android 17 (Motorola …)", "Windows 11 (aarch64)"), for bug reports. */
+    val systemName: String
+        get() = listOf("os.name", "os.version").joinToString(" ") { System.getProperty(it).orEmpty() } + " (${System.getProperty("os.arch")})"
+
     /**
      * Used with a mouse or touchpad: the desktop, and Android with one connected (DeX, Smart
      * Connect, desktop windowing on a monitor). The UI is the desktop's then: actions over the

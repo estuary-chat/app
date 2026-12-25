@@ -188,7 +188,7 @@ impl WhatsAppNetwork {
     pub(crate) async fn clear_chat_impl(&self, chat: &str, delete_chat: bool) -> Result<(), CoreError> {
         if !syncing_deletes() {
             return Err(CoreError::unsupported(
-                "clearing and deleting WhatsApp chats is off (Settings › Preferences)",
+                "clearing and deleting WhatsApp chats is off (Settings › WhatsApp)",
             ));
         }
         let jid: Jid = chat

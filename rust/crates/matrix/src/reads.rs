@@ -3,8 +3,9 @@
 //! matrix-sdk lowers a room's unread count only when the server echoes the read receipt back
 //! through sync, so the inbox would lag behind the user, and a receipt that fails to send
 //! (offline) would be dropped. Here a read chat shows as read right away (until a newer message
-//! arrives), and the latest unsent receipt per room is kept and sent again later. One entry per
-//! room: a newer read replaces the older one, so this never grows past the number of rooms.
+//! arrives), and the latest unsent receipt per room is kept, saved (so it survives the app being
+//! closed) and sent again later. One entry per room: a newer read replaces the older one, so
+//! this never grows past the number of rooms.
 
 use std::{
     collections::HashMap,
@@ -16,15 +17,17 @@ use std::{
 };
 
 use matrix_sdk::{
-    Client,
+    Client, Room,
     ruma::{
-        OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
+        EventId, OwnedEventId, OwnedRoomId, api::client::receipt::create_receipt::v3::ReceiptType,
         events::receipt::ReceiptThread,
     },
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
-use tracing::debug;
+use tracing::{debug, warn};
 
+use super::index::MessageIndex;
 use estuary_base::api::types::ChatSummary;
 
 struct Read {
@@ -50,6 +53,21 @@ pub(super) struct Reads {
 
 const META_RECEIPTS: &str = "send_read_receipts";
 const META_TYPING: &str = "send_typing";
+/// The receipts still to send ([`Unsent`]s, JSON).
+const META_UNSENT: &str = "unsent_reads";
+
+/// How long a receipt just marked has to go out by itself before it's saved and sent again.
+const GRACE: Duration = Duration::from_secs(5);
+/// Between tries of the receipts that can't be sent.
+const RETRY: Duration = Duration::from_secs(25);
+
+/// A receipt that couldn't be sent yet, as saved.
+#[derive(Serialize, Deserialize)]
+struct Unsent {
+    room: OwnedRoomId,
+    event: OwnedEventId,
+    until_ms: u64,
+}
 
 /// The account's privacy choices (kept with the message index).
 impl Reads {
@@ -116,10 +134,30 @@ impl Reads {
         self.marked.notify_one();
     }
 
-    /// The receipt for `room` reached the server.
-    pub(super) fn sent(&self, room: &OwnedRoomId) {
-        if let Some(read) = self.lock().get_mut(room) {
+    /// The receipt for `event` of `room` reached the server (one for a newer event, marked
+    /// meanwhile, still has to).
+    pub(super) fn sent(&self, room: &OwnedRoomId, event: &EventId) {
+        if let Some(read) = self.lock().get_mut(room)
+            && read.unsent.as_deref() == Some(event)
+        {
             read.unsent = None;
+        }
+    }
+
+    /// Sends `event`'s receipt for `room` (read up to there); if it can't go now, it stays with
+    /// the unsent ones ([`Self::resend`]).
+    pub(super) async fn send(&self, room: &Room, event: OwnedEventId) {
+        let id = room.room_id().to_owned();
+        match room
+            .send_single_receipt(
+                self.receipt_type(),
+                ReceiptThread::Unthreaded,
+                event.clone(),
+            )
+            .await
+        {
+            Ok(()) => self.sent(&id, &event),
+            Err(e) => debug!("read receipt not sent yet: {e}"),
         }
     }
 
@@ -150,37 +188,108 @@ impl Reads {
         }
     }
 
-    /// Sends the receipts that failed before, now and then, until each one goes through. With
-    /// none waiting, it sleeps until a read is marked: no timer while every receipt went through.
-    pub(super) async fn resend(&self, client: Client) {
+    /// Sends the receipts that failed before (saved by an earlier run too), now and then, until
+    /// each one goes through. With none waiting, it sleeps until a read is marked: no timer while
+    /// every receipt went through.
+    pub(super) async fn resend(&self, client: Client, index: MessageIndex) {
+        let mut saved = self.load_unsent(&index).await;
         loop {
-            let waiting = self.lock().values().any(|read| read.unsent.is_some());
-            if !waiting {
-                self.marked.notified().await;
-            }
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            let unsent: Vec<(OwnedRoomId, OwnedEventId)> = self
-                .lock()
-                .iter()
-                .filter_map(|(room, read)| read.unsent.clone().map(|e| (room.clone(), e)))
-                .collect();
-            for (room_id, event) in unsent {
-                let Some(room) = client.get_room(&room_id) else {
-                    self.lock().remove(&room_id);
-                    continue;
-                };
-                match room
-                    .send_single_receipt(self.receipt_type(), ReceiptThread::Unthreaded, event)
-                    .await
-                {
-                    Ok(()) => self.sent(&room_id),
-                    Err(e) => debug!("read receipt still not sent: {e}"),
+            if self.unsent().is_empty() {
+                if saved {
+                    save_unsent(&index, &[]).await;
+                    saved = false;
                 }
+                self.marked.notified().await;
+                tokio::time::sleep(GRACE).await;
+            }
+            let unsent = self.unsent();
+            if unsent.is_empty() {
+                continue;
+            }
+            save_unsent(&index, &unsent).await;
+            saved = true;
+            for read in unsent {
+                match client.get_room(&read.room) {
+                    Some(room) => self.send(&room, read.event).await,
+                    None => {
+                        self.lock().remove(&read.room);
+                    }
+                }
+            }
+            if !self.unsent().is_empty() {
+                tokio::time::sleep(RETRY).await;
             }
         }
     }
 
+    fn unsent(&self) -> Vec<Unsent> {
+        self.lock()
+            .iter()
+            .filter_map(|(room, read)| {
+                Some(Unsent {
+                    room: room.clone(),
+                    event: read.unsent.clone()?,
+                    until_ms: read.until_ms,
+                })
+            })
+            .collect()
+    }
+
+    /// Takes up the receipts an earlier run couldn't send; whether there were any.
+    async fn load_unsent(&self, index: &MessageIndex) -> bool {
+        let saved: Vec<Unsent> = index
+            .meta(META_UNSENT)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        if saved.is_empty() {
+            return false;
+        }
+        {
+            let mut rooms = self.lock();
+            for read in saved {
+                // Read again since the app started: that one is newer.
+                rooms.entry(read.room).or_insert(Read {
+                    until_ms: read.until_ms,
+                    unsent: Some(read.event),
+                });
+            }
+        }
+        self.changed.notify_one();
+        true
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedRoomId, Read>> {
         self.rooms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+async fn save_unsent(index: &MessageIndex, unsent: &[Unsent]) {
+    let json = serde_json::to_string(unsent).unwrap_or_else(|_| "[]".to_owned());
+    if let Err(e) = index.set_meta(META_UNSENT, json).await {
+        warn!("cannot save the read receipts still to send: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{event_id, room_id};
+
+    use super::*;
+
+    #[test]
+    fn a_receipt_sent_late_leaves_the_newer_one_waiting() {
+        let reads = Reads::default();
+        let room = room_id!("!a:example.org").to_owned();
+        reads.mark(room.clone(), 1, Some(event_id!("$old").to_owned()));
+        reads.mark(room.clone(), 2, Some(event_id!("$new").to_owned()));
+        reads.sent(&room, event_id!("$old"));
+        let unsent = reads.unsent();
+        assert_eq!(unsent.len(), 1);
+        assert_eq!(unsent[0].event, "$new");
+        reads.sent(&room, event_id!("$new"));
+        assert!(reads.unsent().is_empty());
     }
 }

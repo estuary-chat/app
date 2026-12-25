@@ -124,7 +124,7 @@ android/                Gradle module :android, the Android app (version, signin
     notifications/      conversation notifications, direct reply, shortcuts and bubbles
     BubbleActivity.kt   one chat inside an Android bubble
     EstuaryActivity.kt  base of both activities: theme, app lock, link handling, FLAG_SECURE
-    prefs/              app preferences (Settings › Preferences), handed to the core where needed
+    prefs/              app preferences (Settings), handed to the core where needed
     privacy/            app lock (BiometricPrompt) and its lock screen (the desktop's passcode lock
                         is shared: shared/…/privacy/PasscodeLock.kt)
     updates/            this version's "what's new", once after updating
@@ -191,8 +191,7 @@ hand such an APK out.
 3. attaches `Estuary-0.5.1.apk`, `Estuary-0.5.1.aab` and their `SHA256SUMS` to the GitHub release for the tag, with `changelog/0.5.1.md` as the release notes, if the APK passed its try.
 
 The `.aab` is what goes to Google Play (uploaded by hand); Play App Signing uses the release key,
-so Play's builds and the APK can update each other. Estuary has no update checks of its own since
-0.4.0. Nothing is built if the tag doesn't match `versionName` or `changelog/<version>.md` is
+so Play's builds and the APK can update each other. Nothing is built if the tag doesn't match `versionName` or `changelog/<version>.md` is
 missing (the `plan` job checks both, from 0.8.1). The Android build stops if:
 
 - the build image doesn't have the NDK, Rust and Gradle versions the repository pins;
@@ -319,6 +318,7 @@ samples (`rust/core/src/api/audio.rs`):
 | `estuary.cargo=/path/to/cargo` | Use this cargo. By default the build looks in `$CARGO_HOME/bin`, then `~/.cargo/bin`, then `PATH` |
 | `-Pestuary.rustProfile=dev` | Release builds only: build the Rust core with this Cargo profile instead of `release`. `dev` reuses the debug build's core, so a local release APK (to check R8 and other release-only behaviour) takes minutes instead of a fat-LTO build. Never for APKs that ship: CI always builds `release` |
 | `-Pestuary.desktopCore=release` | Desktop installers: bundle the core built in the `release` profile (`:bindings:cargoHostReleaseBuild`, fat LTO, slow) instead of the dev one, and read the bindings from it (no dev core is built). Installers that ship always use it |
+| `-Pestuary.bindingsFrom=android` | For working on the Android app alone: read the bindings from its debug core (`:android:cargoNdkBuildDebug`), so a Rust change builds the core once instead of also for this computer. Not for desktop builds, which would then build both |
 | `-Pestuary.bindingsLibrary=<file>` | Read the bindings from this built core (from the repository's root, or absolute; any platform's) instead of building one for this computer. CI's Android release passes its own release `libestuary_core.so`, copied out of the build first (a task can't read another's output without depending on it) |
 
 By default only `arm64-v8a` is built (every current phone); add `armeabi-v7a` (32-bit phones) or
@@ -429,10 +429,22 @@ directory found") where the menu folders desktop environments bring are missing
 install then stopped half-configured, and removing or updating failed the same way. After
 `packageDeb` the package is unpacked with `dpkg-deb`, those two lines get `|| true` and it's
 packed again (xz, owned by root); the release's try installs and removes it in a bare Ubuntu
-container. jpackage's scripts aren't copied into the repository (they're the JDK's, GPL), and
-Compose 1.13 keeps jpackage's resource folder internal. The RPM's scripts run the same commands
+container. jpackage's scripts aren't copied into the repository (they're the JDK's, GPL). The RPM's scripts run the same commands
 (an install only warns; an uninstall fails, `sudo rpm -e --noscripts estuary` gets around it);
 nothing on the Ubuntu runners edits an RPM after the fact, so that waits for a rebuild of it.
+
+**The icon and menu entry on Linux** (from 0.10.0; `buildSrc/…/LinuxMenuTask.kt`): Compose 1.13
+has jpackage pack a ready-made app folder, and then jpackage ignores `--icon`: up to 0.9.0 the DEB
+and RPM put Java's own icon in the app menu. jpackage takes `<launcher>.png` and
+`<launcher>.desktop` from its resource folder, but Compose keeps that option for itself and the
+last one given wins, so the packaging tasks are given a folder with a small `bin/jpackage` that
+adds ours last. The menu entry also names the window's class (`StartupWMClass`, AWT's main class
+with dashes), so docks show the app's icon for its window; the AppImage's entry does too. AWT takes
+that name from the thread that starts its toolkit (0.9.0's windows were all `java-lang-Thread`), so
+`main` starts it itself. The
+release's try compares the installed icon with ours. Entries for starting at login name the icon,
+AWT's file dialogs open over the app's window (one without an owner shows Java's icon), and a run
+from Gradle on a Mac gets the Dock icon.
 
 **RPM requirements** (from 0.8.1; `buildSrc/…/RpmPackage.kt`): jpackage looks up the packages
 that provide the libraries the app links against only for the build system's own kind of package.
@@ -562,9 +574,15 @@ What keeps Estuary small and light (a pass made for 0.8.0):
   - The sending clock ticks in steps.
   - Recompositions were trimmed: account looks, the timeline's callbacks, the typing timer.
   - The desktop keeps 96 MB of decoded pictures, emptied while the window is in the tray.
+  - Messages' formatting is parsed once and kept for the last 300 (`RichText.kt`).
+  - The desktop's voice player sleeps while paused and lets its thread, decoder and sound output go
+    after a while (5 s ended, 2 min paused); its animated pictures reuse their frames' memory; the
+    unread badge follows chats only while the window shows; the settings files are written in the
+    background.
 - **The desktop's JVM:** compact object headers, a periodic G1 collection every minute that
   hands unused heap back to the system (`MinHeapFreeRatio` 10, `MaxHeapFreeRatio` 30), string
-  deduplication, no perf-data file.
+  deduplication, no perf-data file. Very large methods (the biggest screens) are compiled too
+  (`-XX:-DontCompileHugeMethods`), which the JVM otherwise leaves interpreted.
 
 ## How it works
 
@@ -591,6 +609,14 @@ update, and deletes the rows of accounts that are gone. The UI reads only from t
 - Because the index persists, the inbox shows the last known chats right away at startup and keeps
   the chats of an account that can't connect (e.g. an unlinked WhatsApp).
 - Spaces come from the index too; their chat count is the number of joined chats.
+- **Marking a chat read** (`EstuaryCore.mark_chat_read`: opening it, a swipe, a notification's
+  button, an assistant) clears its count in the index at once, before the network hears of it. The
+  receipt is queued on disk and sent in the background, again after a failure or a restart
+  (`rust/crates/matrix/src/reads.rs`, and the WhatsApp crate's own queue).
+- **Matrix chats that were quiet when the app wasn't looking** (`rust/crates/matrix/src/catch_up.rs`):
+  sliding sync can list a room without a message to show for it, such as a chat started on another
+  device days ago with nothing since. Those get their newest event's time and one page of history,
+  and joined rooms the list doesn't have yet are looked up.
 
 ### Message search
 
@@ -622,8 +648,19 @@ Settings › a Matrix account › Verification opens `ui/security/SecurityScreen
   incomplete secrets.
 - **Reset identity** ("Can't verify?"), for when every session and the recovery key are lost, or
   **Set up encryption** for an account that never had a cross-signing identity: new keys, with
-  the account password or an approval in the browser (MAS). The old key backup is deleted; set up
-  recovery again afterwards.
+  the account password or an approval in the browser (MAS). The old key backup is deleted, and a
+  new recovery key is made and shown straight away. Nothing is set up without asking (matrix-sdk
+  would do it by itself). Whether an account has an identity is only said once the server
+  answered: offline, a new sign-in doesn't look like an account without encryption.
+- **After signing in** (from 0.10.0; `Route.VerifyAfterSignIn`): the same screen as the last step,
+  with only what makes this device ready, and "Not now". `AppRequests.matrixAccountsBefore` says
+  which account is the new one. Until the device is verified, a notice over the chat list says so
+  (`ui/notices/InboxNotices.kt`), again a week after "Later".
+- **Was this you?** The same place names a session that signed in since the last look, on a
+  verified device: "No" goes to signing it out, "Yes" to verifying it. What was said is in
+  `security/DeviceNotices.kt`. Sessions can also be verified from the Sessions screen.
+- **Messages that can't be read** say why (`UndecryptableReason`, from matrix-sdk's cause): sent
+  before joining, this device isn't verified (a tap leads there), no key backup, and so on.
 - **Sessions** (`ui/matrix/SessionsScreen.kt`, `networks/matrix/sessions.rs`): every device of the
   account with its name, verification, and when and where (IP) the server last saw it, this one
   first. Any session can be renamed. Other sessions are signed out with the account password
@@ -652,7 +689,13 @@ own sessions.
   `RichText.kt`): many apps, bridges and bots send Markdown's single line break ("soft break") as it
   is, which HTML would show as a space, though the sender typed a new line and the plain body has
   one. Breaks that only lay out the HTML (next to a block's tag) and those in `<pre>` are left
-  alone. Estuary's own messages already send `<br>` (ruma turns soft breaks into hard ones). The composer is a rich-text (WYSIWYG) editor (compose-rich-editor): bold, italic,
+  alone. Estuary's own messages already send `<br>` (ruma turns soft breaks into hard ones). An
+  **empty line** shows as one: between two paragraphs (`spaceParagraphs`), and HTML that only
+  breaks lines gives way to the plain body, which has every line as typed (`onlyLines`). Sending,
+  Markdown would fold several empty lines into one paragraph break, so they're kept
+  (`keep_blank_lines` in `outgoing.rs`). `<name>` typed in a message is sent as text unless it's a tag
+  the spec lets messages have (`mark_text_tags`): Markdown would pass it on as HTML, and the
+  reader's app would drop it. The composer is a rich-text (WYSIWYG) editor (compose-rich-editor): bold, italic,
   strikethrough, code, code blocks, quotes, lists and links show as they're typed (from the
   formatting bar, the selection menu, or typed Markdown / WhatsApp markers such as `**bold**`,
   `> `, ```` ``` ````). Formatted messages go to Matrix as HTML with a plain body, unformatted ones
@@ -743,7 +786,14 @@ own sessions.
   network); favourites and low priority are Matrix tags and WhatsApp pins / archive, set with a
   long press.
 - **Timeline:** swipe the space between messages left to see every message's time; swipe a
-  message left to reply (both networks).
+  message to reply (both networks). Settings › Gestures: which way that swipe goes (left, right or
+  off) and how far, how far a chat in the list is swiped for its action (at most half the row), the
+  vibration, and what a double tap on a message does (nothing, reply, or react with the first quick
+  reaction). A left swipe is taken only from the message, so the times stay on the space beside it.
+- **Settings:** one row per subject on the main page (Appearance, Messages, Chat list, Gestures, Emoji
+  and reactions, Media, Notifications, Privacy, Calls, Links, and WhatsApp with such an account),
+  each a page of its own (`PreferenceSection`), instead of one long Preferences page. The wallpaper
+  is under Appearance.
 - **Spaces** show their rooms and sub-spaces from the server's hierarchy, joined or not, with
   Join; WhatsApp communities appear as spaces.
 - **New:** chat (people search in Matrix user directories and WhatsApp contacts), room or group,
@@ -754,7 +804,10 @@ own sessions.
   orange, a color of the user's ("fidelity", which keeps it as chosen), or the system's: Material
   You from the wallpaper on Android; on the desktop its accent color (Windows' DWM accent; on
   Linux the settings portal's, then GNOME's or KDE's setting), made as Android makes Material You
-  ("tonal spot") and the desktop's default where there is one.
+  ("tonal spot"). The system's are the default everywhere (orange where it has none) until the
+  user chooses, and only a choice is stored (`color_chosen`). Before 0.10.0 Android started orange
+  and stored that with any other change to the looks, so an orange stored back then doesn't count
+  as a choice there.
 - **The desktop:** pop-ups are centred dialogs; long lists of options in them scroll
   (`AppPopup(scrollable = true)`, only for content that doesn't scroll itself). The Spaces tab's
   filters are a menu behind a filter button at the right of the title bar, marked while any are on
@@ -853,7 +906,7 @@ own sessions.
   the phone (`Network::clear_chat`, app-state `clearChat` / `deleteChat` with the chat's last
   message as the range; media deleted too). The phone's clears, deletes and "delete for me" apply
   here as they sync (`rust/crates/whatsapp/src/sync_actions.rs`). Both directions wait for
-  Preferences › "Clear and delete WhatsApp chats with your phone" (`whatsAppSyncDeletes`,
+  Settings › WhatsApp › "Clear and delete WhatsApp chats with your phone" (`whatsAppSyncDeletes`,
   `set_whatsapp_sync_deletes`), off by default while Estuary is in testing, at the user's call: a
   bug there deletes messages. While it's off, the rows don't show, the core refuses, and the
   phone's deletions are logged and skipped (not applied later). Stars sync either way.
@@ -863,13 +916,14 @@ own sessions.
 - **Spaces and communities:** add and remove rooms (groups), create rooms in them, suggested rooms.
   Leaving a Matrix space offers to leave the rooms in it (and its sub-spaces) too, preselecting
   those in no other space of the user's.
-- **Room events** between the messages (Preferences › Chats › Room events): Matrix joins, leaves,
+- **Room events** between the messages (Settings › Messages › Room events): Matrix joins, leaves,
   name and topic changes; WhatsApp group events from its group notifications, kept as messages of
   their own (`rust/crates/whatsapp/src/group_events.rs`: people added, joining, leaving or removed,
   made admins or no longer, new subjects and descriptions). They aren't unread, don't notify, don't
   move the chat up and aren't its preview. Only events that arrive live (since 0.3.1) show:
   those in the history WhatsApp syncs aren't read yet.
-- **Messages:** threads (and a room's list of threads), mentions, forwarding and multi-select,
+- **Messages:** threads (and a room's list of threads; files and voice messages sent from one go
+  into it), mentions, forwarding and multi-select,
   drafts, pinned messages, retrying failed sends, edit history and (Matrix) view source, stars,
   delete for me, reply privately (a reply bar in the person's chat and a quoted box with the group
   and sender on both networks; WhatsApp quotes natively, Matrix sends a quote and link that other
@@ -909,7 +963,7 @@ own sessions.
   androidx emoji2's lists, Recent, search by name (Android's Unicode names, word endings ignored
   so "smile" finds "smiling", a few everyday words like "lol" or "thanks"; flags by country; it
   runs once typing pauses, off the main thread),
-  skin tones by long-press and a default tone in Preferences;
+  skin tones by long-press and a default tone in Settings › Emoji and reactions;
   stickers: Matrix image packs, WhatsApp recent stickers; Matrix custom emoji); Bold, Italic,
   Strikethrough and Monospace in the menu over selected text; a formatting bar (also code
   blocks, quotes, lists and Matrix links) under the field, shown from the attach sheet. In
@@ -940,35 +994,59 @@ own sessions.
   delivers it to linked devices; else "open on your phone"). The viewer swipes through the chat's
   photos and videos (newer to the right), with sender and date.
 - **Chat list:** favourites (Matrix tag, WhatsApp pin) stay at the top, after invitations
-  (Preferences › Chats › Favourites at the top, on by default); swipe a chat right or left for an
+  (Settings › Chat list › Favourites at the top, on by default); swipe a chat right or left for an
   action of your choice, like mail (read/unread,
-  archive, pin, mute; Preferences › Chats); a crossed-out bell and a quiet count on muted chats; an
+  archive, pin, mute; Settings › Gestures); a crossed-out bell and a quiet count on muted chats; an
   @ badge for unread mentions (WhatsApp counts them too: messages that mention you or answer you);
   chats in a Matrix space or WhatsApp community show its picture on their avatar and its name next
-  to theirs, like WhatsApp (Preferences › Chats › Show spaces in the chat list). A space's or
+  to theirs, like WhatsApp (Settings › Chat list › Show spaces in the chat list). A space's or
   community's chats can also be grouped under one row for it, which opens the space: for every
-  space (Preferences › Chats › Group chats by space), or one by one (the space screen's menu, a
+  space (Settings › Chat list › Group chats by space), or one by one (the space screen's menu, a
   long press on one of its chats; long-pressing the group row shows its chats separately again).
   Grouping applies to the full list, not when a filter is on. A small clock with turning hands
   shows while your last message is still sending (also on the message in the chat). Tapping a
   chat's picture opens its info. The Search tab starts with an empty box each time it's opened.
 - **Opening a chat** with unread messages starts at the first of them, under the "new messages"
-  divider (Preferences › Chats › Open at first unread message; on by default). "Open as bubble"
-  is in the chat's info, under Notifications.
+  divider (Settings › Messages › Open at first unread message; on by default). "Open as bubble"
+  is in the chat's info, under Notifications. Android opens a bubble by itself only for a chat the
+  user has bubbled before; for others its bubble settings open and the chat's notification, posted
+  without sound or pop-up, says which button does it, and stays for two minutes even when the chat
+  is opened. (The messages channel's own `canBubble()` is no use for deciding this: it's false
+  until the user touches that switch.) A bubble (and a desktop chat window) opens the
+  chat's threads and their list in its place (`StandaloneChat`). Read elsewhere, a bubbled chat's
+  notification is hidden rather than cancelled, which would close the bubble.
 - **Locked chats:** lock a chat from its long-press menu: it leaves the list and search for a
   "Locked chats" row, opens only after fingerprint, face or the screen lock (the app lock's
   prompt; unlocked until the app goes to the background), and notifies as "Locked chat · New
   message". Opened from a notification, shortcut, link or bubble, it asks first.
 - **Quick reactions:** the six offered first are yours to pick, or the ones you use most (each use
-  adds to an emoji's score while all scores fade a little; Preferences › Emoji).
+  adds to an emoji's score while all scores fade a little; Settings › Emoji and reactions).
 - **Links into the app:** `matrix:` URIs, `https://matrix.to/#/…`, WhatsApp links (see
   [WhatsApp links](#whatsapp-links)), and `estuary://` followed by any of those
   (`estuary://matrix.to/#/@alice:example.org`, `estuary://wa.me/91…`,
   `estuary://matrix/u/alice:example.org`) open the person, room, message or chat. The web links
   aren't verified app links (we don't own the domains): allow them under the app's "Open by
   default" settings. The same links tapped inside Estuary open the same way.
-- **Chat looks:** a wallpaper (colour or picture, dimmed), swipe-to-reply on or off, Matrix room
-  events shown or hidden.
+- **Chat looks:** a wallpaper (colour or picture, dimmed), Matrix room events shown or hidden.
+- **Unsupported messages** (Settings › Messages): kinds Estuary can't show as a line in the chat,
+  per network: on for WhatsApp, off for Matrix, where they're mostly other apps' bookkeeping.
+  Always shown, whatever the settings: messages that can't be decrypted, and WhatsApp's that only
+  the phone can open. On Matrix, the kinds a room's widgets were allowed to use are left out
+  (their data), and a list of kinds the user can edit (`hiddenEventTypes`; a trailing dot hides
+  everything under it). The core keeps the listed kinds off timelines, unread counts and previews
+  (`matrix_set_hidden_event_types`, with the app's preferences before it starts); an untouched list
+  isn't stored, so a later version's own list replaces it.
+- **Read more** (`ui/timeline/ReadMore.kt`): texts and captions over 24 lines show their first 18,
+  fading out, with a button for the rest; ones a little longer than 18 show whole, as hiding a few
+  lines saves nothing. The chat's list is anchored at the bottom, so opening one asks the list to
+  make room below it first (`LocalMakeRoomBelow`): what's being read stays where it is. Texts too
+  short to be cut skip all of this.
+- **Links in messages, topics, descriptions and profiles** (`ui/timeline/LinkMenu.kt`): holding one
+  (or a right click) offers Open and Copy, and what else fits: a WhatsApp number or an e-mail
+  address is copied by itself, and a WhatsApp link opens in Estuary or the browser. Links are
+  composables of their own that take the press, so the hold is noticed on its way down to them.
+- **Matrix moderators** delete others' messages where the room's power levels allow it (`redact`),
+  as WhatsApp group admins could.
 - **People:** tap a name for their profile (About / status, role, Message, Block). Long-press any
   profile picture to see it full size (pinch or double-tap to zoom). WhatsApp profiles (0.8.1) add
   a business's details (category, description, address, email, website), Save / Rename contact
@@ -982,6 +1060,19 @@ own sessions.
   theme show as a line ("… changed the chat theme", `StateChange::ChatThemeChanged`), but the
   theme isn't applied: its colour schemes and wallpapers are IDs into WhatsApp's own catalogue,
   which Estuary doesn't have, and Estuary's chat looks are its own.
+- **Groups the user has left** (0.10.0; `chats.left_ms`, `ChatDetails.has_left`): the chat stays, with a
+  line in the composer's place, and sends to it are refused before they go out. Being added again
+  clears it.
+- **Answers to a community's announcements** (0.10.0, `rust/crates/whatsapp/src/comments.rs`): only
+  admins write in an announcement group, but anyone may answer a post, which WhatsApp sends as a
+  "comment": a message encrypted once more with the post's own secret. They're kept with their post
+  (`messages.thread_root`) and show as its thread, on the same screen as Matrix threads
+  (`ChatDetails.answers_in_threads`), not in the chat, its preview or its unread count. They notify
+  only if they mention the user, answer them or are on the user's own post. Estuary builds the
+  envelope itself, as whatsapp-rust's own call picks the message id, which our stored copy, retry
+  and receipts need to know first. Text only for now: whether phones show media sent as one is
+  untested. A post can be answered while whatsapp-rust has its secret (30 days, and only posts
+  received since linking).
 - **Get history again** (0.8.1, Settings, on a WhatsApp account): asks the phone for the full
   history sync again (`request_full_history_sync`); it arrives and is imported like the one at
   linking.
@@ -1031,7 +1122,7 @@ and for Matrix when push isn't working or isn't wanted. It is started when the a
 after the first sign-in), by `BootReceiver` after a reboot or app update, and by Android after it
 kills the process (`START_STICKY`).
 
-**Matrix push** (`push/Push.kt`; Settings › Preferences › Matrix messages arrive by): each Matrix
+**Matrix push** (`push/Push.kt`; Settings › Notifications › Matrix messages arrive by): each Matrix
 account registers a pusher (`set_push`, format `event_id_only`, appended so accounts sharing the
 device don't replace each other). With **Firebase** (the default) the homeserver calls Estuary's
 gateway, Sygnal on estuary.devs.surf (`deploy/push/` in
@@ -1039,9 +1130,27 @@ gateway, Sygnal on estuary.devs.surf (`deploy/push/` in
 Firebase Cloud Messaging; with **UnifiedPush** the distributor's own Matrix gateway (found at its
 endpoint's host, else UnifiedPush's public one) does it. A push starts the app (and with it the
 core and `MessageNotifier`), whose sync brings the message and notifies it as usual; the push
-service waits up to 15 s for that. Firebase's settings come from `android/google-services.json` (read
-by `android/build.gradle.kts`, no Google plugin); without it the build has no Firebase push.
-Firebase auto-init is off: no token is made unless Firebase push is chosen. Onboarding asks for the notification permission and the
+service waits up to 15 s for that, not at all for a message that came already (the last 100 event
+ids are remembered), and 2 s for a push without a message while the core runs. Each push that
+arrives leaves a line in the system's log (`Push`: through what, no ids), since a sync could have
+brought the same message.
+
+The homeserver lists the pushers of all the account's devices without saying whose is whose, so
+the app remembers the addresses this phone registered (`registered_addresses`) and `set_push`
+removes only those when a new one takes their place. (Up to 0.9.0 it removed every other pusher of
+Estuary's, so the last phone opened was the only one with push.) A pusher left behind by a
+reinstall goes when the gateway reports its address as gone.
+
+Firebase sends to the installation's id (`firebase_messaging_installation_id_enabled`,
+`FirebaseMessaging.register`, `onRegistered`), which replaced the registration tokens used up to
+0.9.0. Sygnal needs no change while Google accepts an id in the message's `token` field; once that
+field goes, Sygnal has to send `fid` instead
+([Google's guide](https://firebase.google.com/docs/cloud-messaging/migrate/tokens-to-fids)).
+Firebase's settings come from `android/google-services.json` (read by `android/build.gradle.kts`,
+no Google plugin); without it the build has no Firebase push. Firebase auto-init is off in the
+manifest and turned on with Firebase push: nothing is registered unless that is chosen.
+
+Onboarding asks for the notification permission and the
 battery optimisation exemption (without it Android may not restart the service); Settings ›
 Background shows both. When the default network changes, every account reconnects at once
 (`EstuaryCore.reconnect`) instead of waiting for timeouts.
@@ -1053,7 +1162,7 @@ Notifications come from per-message events of the core (`subscribe_incoming`):
   push rules (muted rooms, mentions-only) and the user's read receipts (read on another device:
   no notification). Messages that arrived while the app wasn't running are notified on the next
   start, back to the last one notified (at most a day). Reactions to your messages notify too
-  ("Reacted 👍 to: …"; Preferences › Notifications › Reactions: all chats, direct chats only by
+  ("Reacted 👍 to: …"; Settings › Notifications › Reactions: all chats, direct chats only by
   default, or off).
 - **WhatsApp** reports live messages (also those delivered after reconnecting), except in chats
   muted on the phone (`mutes` table; on the first connect after updating, the chat settings are
@@ -1084,12 +1193,11 @@ since 0.7.1) carrying the app's id `chat.estuary.desktop`, which Nucleus puts on
 has run; until then their notifications show in the window. The tray menu mutes them for 1 hour,
 8 hours or until 8 tomorrow morning (calls still ring). The taskbar icon (Windows: an overlay on
 the button; macOS: the Dock; Linux: launchers that read Unity's count) shows unread chats,
-unread messages or a dot (Preferences › Notifications), muted and archived chats left out.
+unread messages or a dot (Settings › Notifications), muted and archived chats left out.
 
 ### Privacy and updates
 
-Estuary sends nothing to its developers: no analytics, no ads, no tracking, and since 0.4.0 no
-update checks either (updates come from Google Play). Its own site, `estuary.devs.surf`
+Estuary sends nothing to its developers by itself: no analytics, no ads, no tracking. Its own site, `estuary.devs.surf`
 ([estuary-chat/site](https://github.com/estuary-chat/site)), is static: what Estuary is, and the privacy policy (`/privacy`), which the Play listing and
 Settings › About link to. 0.4.0 also clears what 0.3's update checks kept on the phone (their
 usage-numbers choice and random ID, downloaded updates, their notification channel;
@@ -1097,6 +1205,23 @@ usage-numbers choice and random ID, downloaded updates, their notification chann
 2026-12-07.
 
 - **What's new:** shown once after updating, from `changelog/<version>.md`, which the build bundles as the asset `whats_new.md`. It is also in Settings › About.
+- **Checking for updates** (from 0.10.0; `updates/UpdateChecks.kt`, `rust/crates/base/src/site.rs`):
+  asked once, also of people who update to it, and off until they agree. Then, while the app is in
+  front, at most once a day the core asks GitHub for the project's releases and takes the newest
+  that has a file for this system. A newer one is a notice over the chat list with a link to the
+  download page; downloading and installing stay the user's. Settings › About has the switch and
+  "Check now". Not in the app from Google Play (`getInstallSourceInfo`) or the Microsoft Store:
+  they update it, and Play allows no other way.
+- **Reporting a problem** (from 0.10.0; `reports/`, `ui/reports/ReportScreen.kt`): Settings › About ›
+  Report a problem. Nothing is sent by the app: problems and ideas open GitHub's "New issue" page
+  filled in, security problems an email or a Matrix chat with the text in the message box. The log
+  is a file the user saves, reads and attaches. In it names, numbers, addresses and IDs are
+  replaced with labels (`rust/crates/base/src/redact.rs`: the names the core knows, and anything that
+  looks like an address or a number), and it never held messages.
+- **After a crash** the next start offers a report, once. The app notes what failed and where,
+  without the exceptions' messages, which may quote a chat (`reports/Crashes.kt`): uncaught
+  exceptions on Android, window failures on the desktop, and from Android's own record failures in
+  native code and "app isn't responding" while it was in front (`diagnostics/LastExits.kt`).
 
 ### MCP server (desktop)
 
@@ -1173,7 +1298,7 @@ Estuary. It is **off by default**; what assistants may do is chosen under Advanc
 The call button in a chat's top bar (and "Call" as a chat-list swipe) works per network:
 
 - **Matrix: MatrixRTC calls, compatible with Element X and Element Call** (on by default;
-  Settings › Preferences › Calls). Voice, video and screen sharing; rooms with a call
+  Settings › Calls). Voice, video and screen sharing; rooms with a call
   going on (from their call memberships, looked at after every sync) show a join button in the
   chat list. Estuary doesn't use Element Call (AGPL-3.0, and it would mean loading
   someone's web app): the Rust core does the Matrix side (`rust/crates/matrix/src/calls.rs`) and the app
@@ -1194,7 +1319,7 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
     (whatever the caller asked for): a call-style notification with Answer and Decline, full screen
     over the lock screen, until answered, declined (an `m.rtc.decline` goes back), given up by the
     caller, or 30 s pass (then "Missed call"). Android 14+ rings full screen only with "full screen
-    notifications" allowed; Preferences › Calls offers the switch while it isn't. Elsewhere a quiet
+    notifications" allowed; Settings › Calls offers the switch while it isn't. Elsewhere a quiet
     "started a call" notification has Join. A direct call nobody answers ends after 40 s, and ends
     when the other side leaves.
   - **Encryption** (encrypted rooms): each device encrypts its media with its own random 16-byte key
@@ -1251,7 +1376,7 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
     Windows SDK 10.0.26100: with an older SDK, `CL=-DNTDDI_WIN11_GE=0x0A000010` (set there too)
     stands in. Its licence notices (FFmpeg's LGPL-2.1 among them, for H.264) are in the desktop
     app's licence list.
-- **WhatsApp in Estuary (the default):** Preferences › Calls › WhatsApp calls (In
+- **WhatsApp in Estuary (the default):** Settings › Calls › WhatsApp calls (In
   Estuary; switching back to it from another choice shows a warning: these calls don't look exactly
   like the official apps', Opus instead of WhatsApp's own MLOW codec, which WhatsApp could notice).
   Voice and video calls with one person, made and answered on the same call screen as Matrix
@@ -1337,17 +1462,17 @@ The call button in a chat's top bar (and "Call" as a chat-list swipe) works per 
   they move the chat up and can be its preview, never unread. Matrix's from call notifications.
   - **Not yet:** calls during another call (they don't ring here), push (calls only ring while
     Estuary is connected), and a peer that insists on MLOW can't be heard.
-- **WhatsApp: handed to WhatsApp or the phone app** (Preferences › Calls). One call
+- **WhatsApp: handed to WhatsApp or the phone app** (Settings › Calls). One call
   button, no voice/video choice: WhatsApp has no public way to start a call, so it decides. With the contacts permission, Estuary opens WhatsApp's own "Voice call" row
   of the contact (`vnd.com.whatsapp.voip.call`); otherwise the chat opens in WhatsApp. Intents name
   WhatsApp's package, so they never come back to Estuary's own wa.me handling. "Phone call" opens
   the dialer with the number. Group chats have no call button (WhatsApp offers no way in for group
   calls).
 
-### Extensions (Matrix room widgets)
+### Widgets (Matrix room widgets)
 
-Web pages added to a Matrix room (`im.vector.modular.widgets` state, or `m.widget`), shown as
-"Extensions", with the widget API: a page can read and send events in the room as far as the user
+Web pages added to a Matrix room (`im.vector.modular.widgets` state, or `m.widget`), with the
+widget API (called "extensions" in 0.9.0; what they stored keeps that name, `preferences("extensions")`): a page can read and send events in the room as far as the user
 lets it. On by default, no setting (the user's call: tested and shipped directly).
 
 - **Listing** (`rust/crates/matrix/src/widgets.rs`): sliding sync doesn't fetch widget state
@@ -1357,22 +1482,32 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
   members), and the widget events the sync does bring, in any room, are kept in memory. Element
   Call widgets are left out (calls are native); Jitsi ones open the meeting's own page outside the
   app (Jitsi Meet or the browser), not in a web view.
-- **Adding and removing** (chat info › Extensions, the attach sheet's Extensions, the chat's
+- **Adding and removing** (chat info › Widgets, the attach sheet's Widgets, the chat's
   list of them), for those whose power level allows `im.vector.modular.widgets` state: a web
   address and an optional name (the site's if left out) becomes a custom widget, as Element's
   `/addwidget` makes; removing empties its state.
-- **In the chat** (`shared/…/widgets/ExtensionsUi.kt`, `ExtensionsViewModel.kt`):
+- **The list to pick from** (from 0.10.0; `widgets/AddWidget.kt`, `rust/crates/base/src/site.rs`): Add
+  widget shows the widgets of Estuary's own site, in groups, as a grid that has room for many, with
+  a search. Picking one says what it is, with a page to try it on. The list is
+  `https://estuary.devs.surf/widgets.json`, fetched when Add widget opens, so new ones need no new
+  app; if it can't be fetched, adding by address still works.
+- **In the chat** (`shared/…/widgets/WidgetsUi.kt`, `WidgetsViewModel.kt`):
   - a one-line chip above the messages lists them until it's closed; it comes back when the room's
-    extensions change, or from Extensions in the attach sheet or chat info;
-  - an extension opens over the bottom of the chat (a wide window: in a pane beside it, its width
-    dragged by the handle between them and remembered per extension), can move up
-    above the messages (the chat stays usable; height adjustable; it folds to its bar while the
-    chat's keyboard is up) or to full screen under a short bar;
+    widgets change, or from Widgets in the attach sheet or chat info;
+  - a widget opens over the bottom of the chat (a wide window: in a pane beside it, its width
+    dragged by the handle between them and remembered per widget), can move up
+    above the messages (the chat stays usable; height adjustable) or to full screen under a short
+    bar;
+  - above the messages it can take the chat's top bar's place (its menu; remembered per widget),
+    with a back arrow in its own bar;
+  - while the chat's keyboard is up, one above the messages gets shorter with the space there is. It
+    used to fold to its bar, which took its page off the screen: pages that refresh when they're
+    shown again (the ludo game) started over after each message sent;
   - each opens where it was last; the page never reloads when it moves (`WidgetPage`), and stays
     open on a trip to the chat's info (the view model is the chat entry's);
   - its bar always shows its site next to its name, so a page passing itself off as something else
     is easier to spot.
-- **Asking the user** (remembered per widget and address, on the device; `ExtensionPrefs`):
+- **Asking the user** (remembered per widget and address, on the device; `WidgetPrefs`):
   - before the first open: whose it is and what its address gives it (Matrix ID, name, picture,
     room ID);
   - the capabilities it asks for, in plain words (`Capabilities.kt`), reading messages flagged as
@@ -1387,7 +1522,7 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
   - more capabilities asked for while it runs (MSC2974, which matrix-sdk's driver lacks and
     doesn't advertise): the core answers the request, adds the version to the driver's list, and
     the app asks for just the new ones. Allowed, those the driver doesn't model are given at once
-    (a `notify_capabilities` of the core's own); if any it does are among them, the extension
+    (a `notify_capabilities` of the core's own); if any it does are among them, the widget
     starts again and is granted them with the rest (the driver can't add any to a running widget;
     Element Web adds them live). What was allowed midway is given at every start, though the
     widget doesn't ask for it again.
@@ -1416,15 +1551,22 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
   pressed (`button_clicked`), and it turns them on and off (`set_button_enabled`). When it closes
   (`close_modal`) the opener gets its data; closed by the user (Back, the close button, a tap
   beside it, `m.close`), `{"m.exited": true}`. One at a time; it closes with its opener. On the
-  desktop the pages under it step aside while it's open, and every page while an extension's
+  desktop the pages under it step aside while it's open, and every page while a widget's
   question is up (they would draw over the question where they meet).
-- **Their data in the timeline:** Nordeck's extensions keep their data as room events (a board's
+- **Their data in the timeline:** Nordeck's widgets keep their data as room events (a board's
   pieces, poll votes), which showed as "Unsupported message", one bubble each. `net.nordeck.` is
-  among the types kept off timelines with the senders' other bookkeeping.
+  among the types kept off timelines with the senders' other bookkeeping, as are
+  `chat.estuary.widget.` and what the user adds (see "Unsupported messages"); the kinds an allowed
+  widget asked to send are hidden in its room without being listed (`dataTypes`).
 - **The page:** a host page (`composeResources/files/widget/host.html`) holds the widget in a
   sandboxed frame of its own origin and passes the widget API's messages between it and the app,
   as Element Web's page does: the URL's placeholders are filled in as Element Web fills them, and
-  `widgetId` and `parentUrl` are added. Messages are taken only from the frame's own window and
+  `widgetId` and `parentUrl` are added. One is ours, `$chat.estuary.client_colors`: 29 colours of
+  the app's scheme as shown (`ColorScheme.forWidgets`; RRGGBB joined with dots, in a fixed order
+  our widgets rely on: they take all or none). When the looks change, the open widget and its
+  dialog get the widget API's `theme_change` with the theme's `name` and, under
+  `chat.estuary.client_colors`, the colours; one that starts over at its old address is told
+  again. Messages are taken only from the frame's own window and
   origin and sent only to it. New windows and top-level navigation go to the browser; no camera,
   microphone or location. A widget that starts over after it has begun (its page reloaded, or
   moved to the browser) gets a fresh widget driver in the core, as a driver goes through the
@@ -1456,20 +1598,20 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
     127.0.0.1, a random port, that one page), so `parentUrl` is a real http origin. The page shows
     in the system's own web view (WebView2, WKWebView, WebKitGTK) through wry
     (`rust/crates/webview`), laid over the part of the window Compose keeps for it
-    (`EmbeddedWidgetPage`): moving the extension moves the view, nothing reloads. On Windows and
-    Linux the views run in a helper program, `estuary-webview-host`, started when an extension
+    (`EmbeddedWidgetPage`): moving the widget moves the view, nothing reloads. On Windows and
+    Linux the views run in a helper program, `estuary-webview-host`, started when a widget
     first opens and ending with the app's pipe to it (JSON lines over its standard input and
     output; `main.rs` has the protocol), which places them in the app's window from outside. In
     the app's own process WebView2 took the Java VM down while being created (an exception it
     raises and handles itself is fatal to the VM there; a plain Win32 program with the same code
     is fine), and on Linux GTK and WebKitGTK would share the process with Java's own GTK use. If
-    the helper ends, its extensions carry on in the browser. On macOS a view can only be in its
+    the helper ends, its widgets carry on in the browser. On macOS a view can only be in its
     own process's windows, so the app loads the crate as a library (JNA) and the views run on the
     main thread. The helper is per-monitor DPI aware (v2) as a whole process: Windows runs each
     window procedure in its window's DPI mode, and while the helper's own window was unaware,
     every move of a view was scaled by the display's scale (the page drawn off to the side, black
     and white around it). The view draws over anything Compose draws there,
-    so it hides while a menu covers it (`CoversExtensions`); the extension's own menu is a row
+    so it hides while a menu covers it (`CoversWidgets`); the widget's own menu is a row
     over its bar instead, which never covers the page. Created shown (unless covered) and resized
     a pixel whenever shown again: WebView2 made hidden or shown without a resize could stay blank. Messages from
     the page count only from the host page and with its secret (in its fragment, which the
@@ -1482,8 +1624,8 @@ lets it. On by default, no setting (the user's call: tested and shipped directly
     not Compose's AWT ones; bundled Chromium (JCEF) was ruled out for its size.
     - Linux: the helper runs GTK on X11 (Java's windows are X11, under Wayland through XWayland);
       the DEB and RPM depend on WebKitGTK 4.1 (found in the helper's ELF needs), the AppImage
-      uses the system's, or the helper can't start and extensions open in the browser.
-- **Not yet:** camera and microphone for extensions, "always on screen" widgets, and Element's
+      uses the system's, or the helper can't start and widgets open in the browser.
+- **Not yet:** camera and microphone for widgets, "always on screen" widgets, and Element's
   widget layout (`io.element.widgets.layout`, which pins widgets to the top of a room).
 
 ### WhatsApp links
@@ -1503,13 +1645,13 @@ default") open in Estuary (`links/WhatsAppLink.kt`, `links/DeepLinks.kt`):
 
 Call links (`call.whatsapp.com/voice|video/<token>`, also `web.whatsapp.com/call/…`) ask, then
 join the call in Estuary (see Calls). The website opens like other links; channel links (`whatsapp.com/channel/…`) open
-a sheet with the channel and Follow (see below). Settings › Preferences › Links › "Open
+a sheet with the channel and Follow (see below). Settings › Links › "Open
 WhatsApp links in the browser" sends them to the browser instead, naming the browser so neither
 Estuary nor WhatsApp catches them.
 
 ### WhatsApp Status and Channels
 
-Both are **off until turned on** (Settings › Preferences › WhatsApp Status / WhatsApp Channels;
+Both are **off until turned on** (Settings › WhatsApp;
 the app hands them to the core before it starts, `set_whatsapp_updates`). Off, status updates
 that arrive are dropped and nothing about channels is fetched; channels already kept stay out of
 the chat list. They live in the **Chats tab**, not a tab of their own. Only what whatsapp-rust
@@ -1586,6 +1728,10 @@ offers is used (no hand-built requests): `client.status()` and `client.newslette
   tries make the next wait (5 s doubling to 5 min). It guards the screens; the data is the store
   key's job. The lock comes back after the window was hidden in the tray or minimised for longer
   than "Lock after"; the tray menu also locks it.
+- **When a window of the desktop app fails** while drawing or resizing (`WindowErrors.kt`), Compose
+  shows a box ("Unknown error" when the exception has no message) and closes the window. Instead
+  the main window opens anew, and the failure is noted in `core/logs/window-errors.log`: the
+  exceptions' classes and stack, never their messages. Failing again within 10 s shows the box.
 - `no_backup/core/logs/core.log` (rotated at 2 MB) keeps warnings and the core's own info lines,
   never message content, keys or tokens, for looking into problems after the fact.
 - Database schemas start fresh at 0.1; from there, migrations are append-only (0.1.1 adds the
@@ -1780,7 +1926,7 @@ adb logcat -s estuary-core                       # the core's logs on a device
 
 The app lists every library it is built from, with its licence text (Settings › About Estuary ›
 Open-source licences). The list is generated by `tools/gen_licenses.py` from `cargo metadata` (the
-core's crates, and on the desktop the extensions' web view helper's too; each crate's own licence
+core's crates, and on the desktop the widgets' web view helper's too; each crate's own licence
 files, or the standard text of the licence it names) plus the Android libraries; run it again
 when dependencies change. All Rust dependencies are under permissive licences (MIT, Apache-2.0,
 BSD, ISC, Zlib, Unicode) or MPL-2.0 (uniffi, eyeball, imbl, readlock, symphonia; option-ext
@@ -1811,7 +1957,7 @@ already resolves, so nothing is compiled twice):
 | mime (upload types; matrix-sdk's version) | 0.3.18 | MIT OR Apache-2.0 |
 | uniffi | 0.33.0 | MPL-2.0 |
 | urlencoding (matrix-sdk `experimental-widgets`, transitive) | 2.1.3 | MIT |
-| wry (desktop web view for extensions; WebView2 via webview2-com, WKWebView via objc2, WebKitGTK via webkit2gtk/gtk 0.19) | 0.58.2 | Apache-2.0 OR MIT |
+| wry (desktop web view for widgets; WebView2 via webview2-com, WKWebView via objc2, WebKitGTK via webkit2gtk/gtk 0.19) | 0.58.2 | Apache-2.0 OR MIT |
 | tokio | 1.55.0 | MIT |
 | rustls-platform-verifier (+ `-android` 0.2.0) | 0.7.1 | MIT OR Apache-2.0 |
 | jni | 0.22.5 | MIT OR Apache-2.0 |
@@ -1837,7 +1983,7 @@ Android (exact versions in `gradle/libs.versions.toml`):
 | AndroidX Browser (Custom Tabs) | 1.10.0 | Apache-2.0 |
 | AndroidX Biometric (app lock) | 1.4.0 | Apache-2.0 |
 | AndroidX Fragment (BiometricPrompt needs a FragmentActivity) | 1.9.2 | Apache-2.0 |
-| AndroidX WebKit (extensions' web view: WebViewAssetLoader, web message listener) | 1.18.0 | Apache-2.0 |
+| AndroidX WebKit (widgets' web view: WebViewAssetLoader, web message listener) | 1.18.0 | Apache-2.0 |
 | Compose BOM (Compose 1.13.1) | 2026.12.00 | Apache-2.0 |
 | Material 3 (the BOM's) | 1.5.0 | Apache-2.0 |
 | compose-rich-editor (rich-text composer; addresses aren't made links as they're typed, which 1.3 does by default) | 1.3.0 | Apache-2.0 |
@@ -1923,6 +2069,8 @@ on 1.13 unchanged. MapLibre Compose 0.20 didn't (its snapshotter used a 1.12 int
 - **Media:** WhatsApp files expire on WhatsApp's servers after a while; old ones are then asked
   of the phone again, which needs it online (and still having the file). Matrix galleries
   (MSC4274) aren't used: several pictures go as separate messages.
+- **WhatsApp announcement answers:** a notification or search result for one opens the group, not
+  its thread, and reading them sends no read receipts.
 - **WhatsApp privacy:** "My contacts except…" can't be offered: whatsapp-rust 0.9 can send the
   excluded list but not read it (or its hash) back, so Estuary couldn't show or keep the list.
   Chat themes show as a line only (see "Chats, groups and more"). Scheduling on WhatsApp is text
@@ -1955,18 +2103,16 @@ on 1.13 unchanged. MapLibre Compose 0.20 didn't (its snapshotter used a 1.12 int
 
 Not built yet, roughly in the planned order:
 
-1. **Production:** opt-in crash reports ("what's new" is done; updates come from Google Play, see
-   "Privacy and updates").
-2. **WhatsApp without the always-on service:** Matrix uses push since 0.6.0, but WhatsApp doesn't
+1. **WhatsApp without the always-on service:** Matrix uses push since 0.6.0, but WhatsApp doesn't
    push to linked devices, so WhatsApp accounts still keep a connection open.
-3. **WhatsApp Status and Channels, the rest:** both are in since 0.7.0, off by default (see
+2. **WhatsApp Status and Channels, the rest:** both are in since 0.7.0, off by default (see
    "WhatsApp Status and Channels" above); browsing WhatsApp's channel directory waits for
    whatsapp-rust to offer it.
-4. **Calls, the rest:** Matrix calls and WhatsApp voice, video and group calls are in; what's
+3. **Calls, the rest:** Matrix calls and WhatsApp voice, video and group calls are in; what's
    missing is under Known limitations.
-5. **Android's own backup and device-to-device transfer** (the encrypted backup file, chat export
+4. **Android's own backup and device-to-device transfer** (the encrypted backup file, chat export
    and storage management are done).
-6. **The desktop app (in progress):** done so far: Windows and Linux installers, the store key
+5. **The desktop app (in progress):** done so far: Windows and Linux installers, the store key
    (DPAPI, the Secret Service), video and animated stickers, backup and the app lock, chats in
    windows of their own, starting with the computer, maps and "where you are" (Windows), calls
    (Matrix and WhatsApp, voice, video, screen sharing), selectable text, keyboard shortcuts,

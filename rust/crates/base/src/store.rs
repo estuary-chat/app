@@ -66,6 +66,9 @@ impl Database {
     }
 }
 
+/// Prepared statements each database keeps.
+const STATEMENT_CACHE: usize = 64;
+
 fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -76,6 +79,9 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_size_limit", JOURNAL_LIMIT_BYTES)?;
     // Sorts and temporary results that don't fit the cache stay in memory, not in files.
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    // rusqlite keeps 16 prepared statements; an account's busiest work alone uses more, and each
+    // one dropped is parsed again.
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
     Ok(())
 }
 

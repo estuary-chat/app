@@ -2,6 +2,8 @@ package chat.estuary.ui.login
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import chat.estuary.app.AppRequests
+import chat.estuary.app.matrixAccountIds
 import chat.estuary.core.CoreException
 import chat.estuary.core.CoreHolder
 import chat.estuary.core.MatrixHomeserver
@@ -24,7 +26,7 @@ enum class LoginBusy { None, CheckingServer, SigningIn, WaitingForBrowser }
 
 data class LoginUiState(
     val step: LoginStep = LoginStep.Server,
-    val server: String = "matrix.iiit.ac.in",
+    val server: String = "",
     val homeserver: MatrixHomeserver? = null,
     val username: String = "",
     val password: String = "",
@@ -33,6 +35,9 @@ data class LoginUiState(
     /** The sign-in page's link, shown to open by hand when no browser could be opened. */
     val signInUrl: String? = null,
 )
+
+/** Servers offered under the box, for people who don't know what to type. */
+val SUGGESTED_SERVERS = listOf("matrix.org", "matrix.iiit.ac.in")
 
 sealed interface LoginEvent {
     data class OpenBrowser(val url: String) : LoginEvent
@@ -44,7 +49,11 @@ sealed interface LoginEvent {
  * adds the account (the app root switches to the inbox if it was the first one) and
  * [LoginEvent.SignedIn] lets the screen leave.
  */
-class LoginViewModel(private val holder: CoreHolder, private val platform: Platform) : ViewModel() {
+class LoginViewModel(
+    private val holder: CoreHolder,
+    private val platform: Platform,
+    private val requests: AppRequests,
+) : ViewModel() {
 
     private val _state = MutableStateFlow(LoginUiState())
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
@@ -66,6 +75,12 @@ class LoginViewModel(private val holder: CoreHolder, private val platform: Platf
     fun onUsernameChange(value: String) = _state.update { it.copy(username = value, error = null) }
     fun onPasswordChange(value: String) = _state.update { it.copy(password = value, error = null) }
 
+    /** One of the servers offered: no typing. */
+    fun useServer(server: String) {
+        onServerChange(server)
+        checkServer()
+    }
+
     fun checkServer() = run(LoginBusy.CheckingServer) {
         val newLogin = holder.get().matrixBeginLogin(_state.value.server.trim())
         replaceLogin(newLogin)
@@ -74,7 +89,7 @@ class LoginViewModel(private val holder: CoreHolder, private val platform: Platf
 
     fun signInWithPassword() = run(LoginBusy.SigningIn) {
         val current = _state.value
-        requireLogin().loginWithPassword(current.username.trim(), current.password)
+        signingIn { requireLogin().loginWithPassword(current.username.trim(), current.password) }
         _events.send(LoginEvent.SignedIn)
     }
 
@@ -121,12 +136,27 @@ class LoginViewModel(private val holder: CoreHolder, private val platform: Platf
         }
         _state.update { it.copy(busy = LoginBusy.SigningIn, error = null, signInUrl = null) }
         try {
-            pending.finishOauth(redirect)
+            signingIn { pending.finishOauth(redirect) }
             _events.send(LoginEvent.SignedIn)
         } catch (e: CoreException) {
             _state.update { it.copy(error = e.userMessage()) }
         } finally {
             _state.update { it.copy(busy = LoginBusy.None) }
+        }
+    }
+
+    /**
+     * Runs [signIn], after which the new account is asked to verify this device. Noted before, not
+     * told after: the first account replaces the whole sign-in flow, this view model included, the
+     * moment the core adds it.
+     */
+    private suspend fun signingIn(signIn: suspend () -> Unit) {
+        requests.matrixAccountsBefore.value = holder.state.value.matrixAccountIds()
+        try {
+            signIn()
+        } catch (e: CoreException) {
+            requests.matrixAccountsBefore.value = null
+            throw e
         }
     }
 

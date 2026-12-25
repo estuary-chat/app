@@ -25,7 +25,7 @@
     <string name="chat_lock_prompt_lock">Lock this chat</string>
     <string name="chat_lock_prompt_unlock">Unlock this chat</string>
     <!-- Desktop: the app lock and locked chats use a passcode of Estuary's own -->
-    <string name="chat_lock_needs_passcode">Set a passcode first, in Settings › Preferences</string>
+    <string name="chat_lock_needs_passcode">Set a passcode first, in Settings › Privacy</string>
     <string name="prefs_passcode">Passcode</string>
     <string name="prefs_passcode_summary_off">For the app lock and locked chats; kept only on this device</string>
     <string name="prefs_passcode_summary_on">Set. Click to change or remove it</string>

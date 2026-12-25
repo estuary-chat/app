@@ -3,14 +3,13 @@ package chat.estuary.ui.settings
 import chat.estuary.app.LocalApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.StringResource
 import chat.estuary.resources.*
 import chat.estuary.ui.common.SheetDialog
-import chat.estuary.prefs.SwipeAction
 import chat.estuary.prefs.EnterSends
 import chat.estuary.prefs.WhatsAppCallOption
 import chat.estuary.prefs.whatsAppCallsInEstuary
-import chat.estuary.ui.inbox.swipeActionLabel
 import chat.estuary.ui.timeline.EmojiPickerDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -43,8 +42,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -75,27 +72,39 @@ import chat.estuary.ui.emoji.EmojiPrefs
 import chat.estuary.ui.emoji.SKIN_TONES
 import org.jetbrains.compose.resources.stringResource
 
+/** The pages of preferences, each a row of Settings. */
+enum class PreferenceSection(val title: StringResource, val summary: StringResource, val icon: DrawableResource) {
+    Messages(Res.string.prefs_section_messages, Res.string.prefs_section_messages_summary, Res.drawable.ic_tab_chats),
+    ChatList(Res.string.prefs_section_chat_list, Res.string.prefs_section_chat_list_summary, Res.drawable.ic_list),
+    Gestures(Res.string.prefs_section_gestures, Res.string.prefs_section_gestures_summary, Res.drawable.ic_swipe),
+    Emoji(Res.string.prefs_section_emoji, Res.string.prefs_section_emoji_summary, Res.drawable.ic_emoji_cat_emotions),
+    Media(Res.string.prefs_section_media, Res.string.prefs_section_media_summary, Res.drawable.ic_image),
+    Notifications(Res.string.prefs_section_notifications, Res.string.prefs_section_notifications_summary, Res.drawable.ic_notifications),
+    Privacy(Res.string.prefs_section_privacy, Res.string.prefs_section_privacy_summary, Res.drawable.ic_visibility_off),
+    Calls(Res.string.prefs_section_calls, Res.string.prefs_section_calls_summary, Res.drawable.ic_call),
+    Links(Res.string.prefs_section_links, Res.string.prefs_section_links_summary, Res.drawable.ic_link),
+    WhatsApp(Res.string.prefs_section_whatsapp, Res.string.prefs_section_whatsapp_summary, Res.drawable.ic_network_whatsapp),
+}
+
 /**
- * Preferences that aren't about one account or the app's looks: chats, media downloads,
- * notifications, privacy (screenshots, keyboard, app lock), links, the start-up tab, the chat
- * wallpaper, the emoji skin tone and names from phone contacts. Every change applies at once.
+ * One [section] of the preferences that aren't about one account or the app's looks (those are in
+ * Appearance). Every change applies at once.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PreferencesScreen(onBack: () -> Unit) {
-    val store = (LocalApp.current).prefs
+fun PreferencesScreen(section: PreferenceSection, onBack: () -> Unit) {
+    val app = LocalApp.current
+    val store = app.prefs
     val prefs by store.prefs.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
     Scaffold(
         topBar = {
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(Res.string.action_back)) }
                 },
-                title = { Text(stringResource(Res.string.preferences_title)) },
+                title = { Text(stringResource(section.title)) },
             )
         },
-        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -105,98 +114,91 @@ fun PreferencesScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-            SectionTitle(stringResource(Res.string.prefs_section_chats))
-            SettingsCard { ChatRows(prefs, store) }
+            when (section) {
+                PreferenceSection.Messages -> {
+                    SettingsCard { MessageRows(prefs, store) }
+                    SectionTitle(stringResource(Res.string.prefs_unsupported))
+                    SettingsCard { UnsupportedRows(prefs, store) }
+                }
 
-            SectionTitle(stringResource(Res.string.prefs_section_media))
-            SettingsCard { MediaRows(prefs, store) }
+                PreferenceSection.ChatList -> SettingsCard { ChatListRows(prefs, store) }
 
-            SectionTitle(stringResource(Res.string.prefs_section_notifications))
-            SettingsCard {
-                SwitchRow(
-                    title = stringResource(Res.string.prefs_hide_text),
-                    summary = stringResource(Res.string.prefs_hide_text_summary),
-                    checked = prefs.hideNotificationText,
-                    onChange = { on -> store.update { it.copy(hideNotificationText = on) } },
-                )
-                SwitchRow(
-                    title = stringResource(Res.string.prefs_mentions_only),
-                    summary = stringResource(Res.string.prefs_mentions_only_summary),
-                    checked = prefs.groupsMentionsOnly,
-                    onChange = { on -> store.update { it.copy(groupsMentionsOnly = on) } },
-                )
-                ChoiceRow(
-                    title = stringResource(Res.string.prefs_reaction_notifications),
-                    summary = stringResource(reactionNotificationsLabel(prefs.reactionNotifications)),
-                    options = ReactionNotifications.entries,
-                    selected = prefs.reactionNotifications,
-                    label = { stringResource(reactionNotificationsLabel(it)) },
-                    onSelect = { choice -> store.update { it.copy(reactionNotifications = choice) } },
-                )
-                LocalApp.current.platformSettings.PushRow(prefs, store)
-                LocalApp.current.platformSettings.BadgeRow(prefs, store)
-            }
+                PreferenceSection.Gestures -> GestureSettings(prefs, store)
 
-            SectionTitle(stringResource(Res.string.prefs_section_privacy))
-            SettingsCard { PrivacyRows(prefs, store) }
+                PreferenceSection.Emoji -> SettingsCard {
+                    SkinTonePicker()
+                    QuickReactionsSettings()
+                }
 
-            SectionTitle(stringResource(Res.string.prefs_section_links))
-            SettingsCard {
-                SwitchRow(
-                    title = stringResource(Res.string.prefs_links_in_app),
-                    summary = stringResource(Res.string.prefs_links_in_app_summary),
-                    checked = prefs.linksInApp,
-                    onChange = { on -> store.update { it.copy(linksInApp = on) } },
-                )
-                SwitchRow(
-                    title = stringResource(Res.string.prefs_link_previews),
-                    summary = stringResource(Res.string.prefs_link_previews_summary),
-                    checked = prefs.sendLinkPreviews,
-                    onChange = { on -> store.update { it.copy(sendLinkPreviews = on) } },
-                )
-                SwitchRow(
-                    title = stringResource(Res.string.prefs_whatsapp_links_browser),
-                    summary = stringResource(Res.string.prefs_whatsapp_links_browser_summary),
-                    checked = prefs.whatsAppLinksInBrowser,
-                    onChange = { on -> store.update { it.copy(whatsAppLinksInBrowser = on) } },
-                )
-            }
+                PreferenceSection.Media -> SettingsCard { MediaRows(prefs, store) }
 
-            SectionTitle(stringResource(Res.string.prefs_section_calls))
-            SettingsCard { CallRows(prefs, store) }
+                PreferenceSection.Notifications -> SettingsCard { NotificationRows(prefs, store) }
 
-            SectionTitle(stringResource(Res.string.prefs_section_start))
-            SettingsCard {
-                ChoiceRow(
-                    title = stringResource(Res.string.prefs_start_tab),
-                    summary = stringResource(Res.string.prefs_start_tab_summary),
-                    options = StartTab.entries,
-                    selected = prefs.startTab,
-                    label = {
-                        when (it) {
-                            StartTab.Chats -> stringResource(Res.string.tab_chats)
-                            StartTab.Spaces -> stringResource(Res.string.tab_spaces)
-                        }
-                    },
-                    onSelect = { tab -> store.update { it.copy(startTab = tab) } },
-                )
-            }
+                PreferenceSection.Privacy -> {
+                    SettingsCard { PrivacyRows(prefs, store) }
+                    app.phonebook?.let { phonebook ->
+                        SectionTitle(stringResource(Res.string.preferences_contacts))
+                        SettingsCard { PhoneContactsRow(phonebook) }
+                    }
+                }
 
-            SectionTitle(stringResource(Res.string.prefs_section_wallpaper))
-            SettingsCard { WallpaperSettings(prefs, store, snackbar) }
+                PreferenceSection.Calls -> SettingsCard { CallRows(prefs, store) }
 
-            SectionTitle(stringResource(Res.string.preferences_emoji))
-            SettingsCard {
-                SkinTonePicker()
-                QuickReactionsSettings()
-            }
-            LocalApp.current.phonebook?.let { phonebook ->
-                SectionTitle(stringResource(Res.string.preferences_contacts))
-                SettingsCard { PhoneContactsRow(phonebook) }
+                PreferenceSection.Links -> SettingsCard { LinkRows(prefs, store) }
+
+                PreferenceSection.WhatsApp -> SettingsCard { WhatsAppRows(prefs, store) }
             }
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun NotificationRows(prefs: AppPrefs, store: AppPrefsStore) {
+    SwitchRow(
+        title = stringResource(Res.string.prefs_hide_text),
+        summary = stringResource(Res.string.prefs_hide_text_summary),
+        checked = prefs.hideNotificationText,
+        onChange = { on -> store.update { it.copy(hideNotificationText = on) } },
+    )
+    SwitchRow(
+        title = stringResource(Res.string.prefs_mentions_only),
+        summary = stringResource(Res.string.prefs_mentions_only_summary),
+        checked = prefs.groupsMentionsOnly,
+        onChange = { on -> store.update { it.copy(groupsMentionsOnly = on) } },
+    )
+    ChoiceRow(
+        title = stringResource(Res.string.prefs_reaction_notifications),
+        summary = stringResource(reactionNotificationsLabel(prefs.reactionNotifications)),
+        options = ReactionNotifications.entries,
+        selected = prefs.reactionNotifications,
+        label = { stringResource(reactionNotificationsLabel(it)) },
+        onSelect = { choice -> store.update { it.copy(reactionNotifications = choice) } },
+    )
+    LocalApp.current.platformSettings.PushRow(prefs, store)
+    LocalApp.current.platformSettings.BadgeRow(prefs, store)
+}
+
+@Composable
+private fun LinkRows(prefs: AppPrefs, store: AppPrefsStore) {
+    SwitchRow(
+        title = stringResource(Res.string.prefs_links_in_app),
+        summary = stringResource(Res.string.prefs_links_in_app_summary),
+        checked = prefs.linksInApp,
+        onChange = { on -> store.update { it.copy(linksInApp = on) } },
+    )
+    SwitchRow(
+        title = stringResource(Res.string.prefs_link_previews),
+        summary = stringResource(Res.string.prefs_link_previews_summary),
+        checked = prefs.sendLinkPreviews,
+        onChange = { on -> store.update { it.copy(sendLinkPreviews = on) } },
+    )
+    SwitchRow(
+        title = stringResource(Res.string.prefs_whatsapp_links_browser),
+        summary = stringResource(Res.string.prefs_whatsapp_links_browser_summary),
+        checked = prefs.whatsAppLinksInBrowser,
+        onChange = { on -> store.update { it.copy(whatsAppLinksInBrowser = on) } },
+    )
 }
 
 private fun reactionNotificationsLabel(choice: ReactionNotifications) = when (choice) {
@@ -206,7 +208,7 @@ private fun reactionNotificationsLabel(choice: ReactionNotifications) = when (ch
 }
 
 @Composable
-private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
+private fun MessageRows(prefs: AppPrefs, store: AppPrefsStore) {
     val enterLabel: @Composable (EnterSends) -> String = {
         stringResource(
             when (it) {
@@ -225,22 +227,10 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         onSelect = { choice -> store.update { it.copy(enterSends = choice) } },
     )
     SwitchRow(
-        title = stringResource(Res.string.prefs_swipe_reply),
-        summary = stringResource(Res.string.prefs_swipe_reply_summary),
-        checked = prefs.swipeToReply,
-        onChange = { on -> store.update { it.copy(swipeToReply = on) } },
-    )
-    SwitchRow(
         title = stringResource(Res.string.prefs_room_events),
         summary = stringResource(Res.string.prefs_room_events_summary),
         checked = prefs.showRoomEvents,
         onChange = { on -> store.update { it.copy(showRoomEvents = on) } },
-    )
-    SwitchRow(
-        title = stringResource(Res.string.prefs_unsupported),
-        summary = stringResource(Res.string.prefs_unsupported_summary),
-        checked = prefs.showUnsupported,
-        onChange = { on -> store.update { it.copy(showUnsupported = on) } },
     )
     SwitchRow(
         title = stringResource(Res.string.prefs_large_emoji),
@@ -266,6 +256,23 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.mapPreviews,
         onChange = { on -> store.update { it.copy(mapPreviews = on) } },
     )
+}
+
+@Composable
+private fun ChatListRows(prefs: AppPrefs, store: AppPrefsStore) {
+    ChoiceRow(
+        title = stringResource(Res.string.prefs_start_tab),
+        summary = stringResource(Res.string.prefs_start_tab_summary),
+        options = StartTab.entries,
+        selected = prefs.startTab,
+        label = {
+            when (it) {
+                StartTab.Chats -> stringResource(Res.string.tab_chats)
+                StartTab.Spaces -> stringResource(Res.string.tab_spaces)
+            }
+        },
+        onSelect = { tab -> store.update { it.copy(startTab = tab) } },
+    )
     SwitchRow(
         title = stringResource(Res.string.prefs_pin_favourites),
         summary = stringResource(Res.string.prefs_pin_favourites_summary),
@@ -278,7 +285,18 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         checked = prefs.showChatSpace,
         onChange = { on -> store.update { it.copy(showChatSpace = on) } },
     )
-    // WhatsApp's Status and Channels, in the Chats list: off until turned on.
+    // The default for every space; each can differ (its menu, or a chat's long press).
+    SwitchRow(
+        title = stringResource(Res.string.prefs_group_space_chats),
+        summary = stringResource(Res.string.prefs_group_space_chats_summary),
+        checked = prefs.groupSpaceChats,
+        onChange = { on -> store.update { it.copy(groupSpaceChats = on) } },
+    )
+}
+
+/** WhatsApp's Status and Channels in the chat list (off until turned on), and deletions. */
+@Composable
+private fun WhatsAppRows(prefs: AppPrefs, store: AppPrefsStore) {
     SwitchRow(
         title = stringResource(Res.string.prefs_whatsapp_status),
         summary = stringResource(Res.string.prefs_whatsapp_status_summary),
@@ -297,30 +315,6 @@ private fun ChatRows(prefs: AppPrefs, store: AppPrefsStore) {
         summary = stringResource(Res.string.prefs_whatsapp_sync_deletes_summary),
         checked = prefs.whatsAppSyncDeletes,
         onChange = { on -> store.update { it.copy(whatsAppSyncDeletes = on) } },
-    )
-    // The default for every space; each can differ (its menu, or a chat's long press).
-    SwitchRow(
-        title = stringResource(Res.string.prefs_group_space_chats),
-        summary = stringResource(Res.string.prefs_group_space_chats_summary),
-        checked = prefs.groupSpaceChats,
-        onChange = { on -> store.update { it.copy(groupSpaceChats = on) } },
-    )
-    // Swiping chats in the list, like mail.
-    ChoiceRow(
-        title = stringResource(Res.string.swipe_right_title),
-        summary = stringResource(swipeActionLabel(prefs.swipeRight)),
-        options = SwipeAction.entries,
-        selected = prefs.swipeRight,
-        label = { stringResource(swipeActionLabel(it)) },
-        onSelect = { action -> store.update { it.copy(swipeRight = action) } },
-    )
-    ChoiceRow(
-        title = stringResource(Res.string.swipe_left_title),
-        summary = stringResource(swipeActionLabel(prefs.swipeLeft)),
-        options = SwipeAction.entries,
-        selected = prefs.swipeLeft,
-        label = { stringResource(swipeActionLabel(it)) },
-        onSelect = { action -> store.update { it.copy(swipeLeft = action) } },
     )
 }
 
@@ -385,7 +379,7 @@ private fun CallRows(prefs: AppPrefs, store: AppPrefsStore) {
     }
 }
 
-/** The name of a WhatsApp call button option, in Preferences and the button's menu. */
+/** The name of a WhatsApp call button option, in Settings › Calls and the button's menu. */
 fun whatsAppCallOptionLabel(option: WhatsAppCallOption): StringResource = when (option) {
     WhatsAppCallOption.Voice -> Res.string.call_voice
     WhatsAppCallOption.Video -> Res.string.call_video

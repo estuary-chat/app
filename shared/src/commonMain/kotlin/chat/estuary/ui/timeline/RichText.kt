@@ -24,9 +24,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import chat.estuary.ui.common.LruCache
 import chat.estuary.ui.common.SelectableWithMouse
+import chat.estuary.ui.media.LocalMessageGestures
 import chat.estuary.ui.common.htmlToAnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import chat.estuary.core.NetworkKind
 import chat.estuary.resources.*
@@ -37,7 +40,10 @@ import org.jetbrains.compose.resources.stringResource
  * safe subset of tags; nothing here can run scripts), otherwise plain [text] with clickable web
  * links. In a Matrix chat, links to people, rooms and messages show as references ("pills") with
  * their names and pictures, like other Matrix clients show them. In a WhatsApp chat, mentions of
- * people and groups (named by the core) show as pills the same way.
+ * people and groups (named by the core) show as pills the same way. Holding a link (or a
+ * right-click) offers what can be done with it ([LinkMenu]). Also for other text people write, as
+ * a chat's description ([maxLines], [modifier]). A long text can be cut short, with a button for
+ * the rest ([readMore]).
  */
 @Composable
 fun MessageText(
@@ -47,6 +53,9 @@ fun MessageText(
     color: Color = Color.Unspecified,
     fontStyle: FontStyle? = null,
     prefix: String = "",
+    maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier,
+    readMore: Boolean = false,
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
     val matrixLinks = LocalMatrixLinks.current
@@ -66,7 +75,8 @@ fun MessageText(
         withExcerpt = stringResource(Res.string.link_pill_excerpt),
     )
     val parsed = remember(text, html, matrixLinks != null, chat != null, whatsAppChat != null) {
-        parseLinks(text, html, pillify = matrixLinks != null, matrixChat = chat != null, whatsApp = whatsAppChat != null)
+        val key = ParsedKey(text, html, pillify = matrixLinks != null, matrixChat = chat != null, whatsApp = whatsAppChat != null)
+        parsedMessages[key] ?: parseLinks(text, html, key.pillify, key.matrixChat, key.whatsApp).also { parsedMessages.put(key, it) }
     }
     if (chat != null && parsed.sources.isNotEmpty()) {
         LaunchedEffect(parsed, chat) {
@@ -84,6 +94,12 @@ fun MessageText(
     // Quotes: muted text with a bar along their start (Quotes.kt).
     val quoteColor = (if (color != Color.Unspecified) color else LocalContentColor.current).copy(alpha = 0.72f)
     val barColor = linkColor.copy(alpha = 0.6f)
+    val openUrl = { url: String -> runCatching { uriHandler.openUri(url) }.let { } }
+    // A web address: a Matrix link in the app, where it can.
+    val openAny = { url: String ->
+        val link = parseMatrixLink(url)
+        if (link == null || matrixLinks?.open(link) != true) openUrl(url)
+    }
     val annotated = remember(parsed, pills, linkColor, prefix, matrixLinks, whatsAppChat, quoteColor) {
         val styles = LinkStyles(
             web = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
@@ -92,7 +108,6 @@ fun MessageText(
                 SpanStyle(color = linkColor, fontWeight = FontWeight.Medium, background = linkColor.copy(alpha = 0.12f)),
             ),
         )
-        val openUrl = { url: String -> runCatching { uriHandler.openUri(url) }.let { } }
         // Matrix links (people, rooms, messages) and WhatsApp mentions open in the app; the rest
         // in the browser.
         val open: (PillLink, String?) -> Unit = { link, url ->
@@ -106,9 +121,7 @@ fun MessageText(
             if (!opened && url != null) openUrl(url)
         }
         val listener = LinkInteractionListener { annotation ->
-            val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
-            val link = parseMatrixLink(url)
-            if (link == null || matrixLinks?.open(link) != true) openUrl(url)
+            (annotation as? LinkAnnotation.Url)?.url?.let(openAny)
         }
         val body = if (parsed.html != null) {
             renderHtml(parsed.html, parsed.anchors, pills, styles, listener, open)
@@ -124,19 +137,48 @@ fun MessageText(
         pillPictures(pills, accountId) + emoji
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var held by remember { mutableStateOf<String?>(null) }
+    val gestures = LocalMessageGestures.current
+    fun hold(url: String) {
+        when {
+            gestures?.selecting == true -> gestures.onToggleSelect()
+            // A mention without an address: the message's own actions.
+            url.isEmpty() -> gestures?.onLongPress?.invoke()
+            else -> held = url
+        }
+    }
     // With a mouse, part of a message can be selected and copied (touch: a long press selects
     // whole messages instead).
-    SelectableWithMouse {
-        Text(
-            annotated,
-            style = style,
-            color = color,
-            fontStyle = fontStyle,
-            inlineContent = pictures,
-            onTextLayout = { layout = it },
-            modifier = Modifier.quoteBars(annotated, { layout }, barColor),
-        )
+    val shown = @Composable { lines: Int ->
+        SelectableWithMouse {
+            Text(
+                annotated,
+                style = style,
+                color = color,
+                fontStyle = fontStyle,
+                inlineContent = pictures,
+                onTextLayout = { layout = it },
+                maxLines = lines,
+                overflow = if (lines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = modifier
+                    .then(
+                        if (!annotated.hasLinks) {
+                            Modifier
+                        } else {
+                            Modifier.holdLinks(
+                                linkAt = { linkAt(annotated, layout, it) },
+                                // The message around it answers right-clicks, before this sees them.
+                                onHover = { url -> gestures?.linkUnderMouse = url?.takeIf { it.isNotEmpty() }?.let { { hold(it) } } },
+                                onHold = ::hold,
+                            )
+                        },
+                    )
+                    .quoteBars(annotated, { layout }, barColor),
+            )
+        }
     }
+    if (readMore && remember(annotated) { mayBeLong(annotated) }) ReadMore({ layout }, shown) else shown(maxLines)
+    held?.let { url -> LinkMenu(url, onOpen = { openAny(url) }, onDismiss = { held = null }) }
     if (whatsAppChat != null) WhatsAppMentionSheet(whatsAppChat, mentionState)
 }
 
@@ -236,6 +278,33 @@ internal fun softBreaksToBr(html: String): String {
     }
     return out.toString()
 }
+
+private val PARAGRAPHS = Regex("""</p\s*>\s*<p\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+/**
+ * [html] with an empty line between paragraphs, as whoever wrote them left one (Markdown makes a
+ * paragraph of the text after an empty line); as `<p>` alone they'd show as lines right under
+ * each other.
+ */
+internal fun spaceParagraphs(html: String): String = html.replace(PARAGRAPHS, "<br><br>")
+
+/**
+ * Whether [html] only puts [text] in lines and paragraphs: it then shows as the text itself, with
+ * every empty line its sender left (HTML makes one gap of several).
+ */
+internal fun onlyLines(html: String, text: String): Boolean {
+    val words = StringBuilder(html.length)
+    var at = 0
+    for (tag in TAG.findAll(html)) {
+        if (TAG_NAME.find(tag.value)?.groupValues?.get(1)?.lowercase().let { it != "p" && it != "br" }) return false
+        words.append(html, at, tag.range.first).append(' ')
+        at = tag.range.last + 1
+    }
+    words.append(html, at, html.length)
+    return WORDS.findAll(decodeEntities(words.toString())).map { it.value }.toList() == WORDS.findAll(text).map { it.value }.toList()
+}
+
+private val WORDS = Regex("""\S+""")
 
 private val PRE = Regex("""(?s)<pre[^>]*>(.*?)</pre>""")
 private val IMG = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
@@ -338,6 +407,14 @@ private class PillAnchor(
     val written: Boolean,
 )
 
+/** Whether there's a link in it. */
+private val AnnotatedString.hasLinks: Boolean get() = hasLinkAnnotations(0, length)
+
+/** What [parseLinks] read, by what it was given: a message scrolled back to isn't read again. */
+private data class ParsedKey(val text: String, val html: String?, val pillify: Boolean, val matrixChat: Boolean, val whatsApp: Boolean)
+
+private val parsedMessages = LruCache<ParsedKey, ParsedLinks>(300)
+
 /** Where a message's links and custom emoji are, found once per message. */
 private class ParsedLinks(
     val html: String?,
@@ -362,11 +439,11 @@ private class ParsedLinks(
  * Matrix IDs written out become pills too once found, and custom emoji show as pictures.
  * [whatsApp]: the message is in a WhatsApp chat, where mentions show as pills.
  */
-private fun parseLinks(text: String, html: String?, pillify: Boolean, matrixChat: Boolean, whatsApp: Boolean = false): ParsedLinks {
-    if (html != null) {
+private fun parseLinks(text: String, html: String?, pillify: Boolean, matrixChat: Boolean, whatsApp: Boolean): ParsedLinks {
+    if (html != null && !onlyLines(html, text)) {
         val (withEmoji, emoji) = if (matrixChat) markEmoji(html) else html to emptyList()
         // Quotes are marked first, so the pills' and links' places are found in the final HTML.
-        val prepared = markHtmlQuotes(autolinkHtml(forAndroid(softBreaksToBr(withEmoji)), written = pillify && matrixChat))
+        val prepared = markHtmlQuotes(autolinkHtml(forAndroid(spaceParagraphs(softBreaksToBr(withEmoji))), written = pillify && matrixChat))
         if (whatsApp) {
             val mentions = mentionAnchors(prepared)
             return ParsedLinks(prepared, mentions.map { it.first }, emptyList(), emoji, mentions.map { it.second.pill() })
@@ -547,9 +624,11 @@ private fun renderHtml(
         val pill = pills.getOrNull(index)
         if (pill == null) {
             builder.addLink(LinkAnnotation.Clickable("matrix", styles.id) { open(anchor.link, anchor.href) }, range.start, range.end)
+            builder.addStringAnnotation(LINK_ADDRESS, anchor.href.orEmpty(), range.start, range.end)
             continue
         }
         builder.addLink(LinkAnnotation.Clickable(PILL_TAG, styles.pill) { open(pill.link, anchor.href) }, range.start, range.end)
+        builder.addStringAnnotation(LINK_ADDRESS, anchor.href.orEmpty(), range.start, range.end)
         val picture = formatted.text.indexOf(PICTURE_TEXT, range.start)
         if (picture >= 0 && picture < range.end) {
             builder.addStringAnnotation(INLINE_CONTENT_TAG, pillContentId(index), picture, picture + PICTURE_TEXT.length)
@@ -585,6 +664,7 @@ private fun linkify(
     for (token in tokens) {
         append(text, at, token.start)
         val link = token.link
+        val from = length
         val pill = if (token.isPill) pills.getOrNull(pillIndex++) else null
         when {
             pill != null -> {
@@ -602,6 +682,9 @@ private fun linkify(
             }
             token.url != null -> withLink(LinkAnnotation.Url(token.url, styles.web)) { append(token.raw) }
             else -> append(token.raw)
+        }
+        if (pill != null || (link != null && pillify)) {
+            addStringAnnotation(LINK_ADDRESS, token.url ?: matrixToLink(token.raw), from, length)
         }
         at = token.end
     }

@@ -174,27 +174,35 @@ impl AccountRegistry {
                 .then_with(|| a.0.cmp(&b.0))
         });
 
-        let mut restored = Vec::new();
-        for (id, dir, meta) in saved {
+        // Together: the app waits for all of them before it shows the chats. In order still.
+        let restoring = saved.into_iter().map(|(id, dir, meta)| async move {
             let Some(backend) = self.backends.iter().find(|b| b.kind() == meta.network) else {
                 warn!(account = %id, "no backend for {:?}; skipping", meta.network);
-                continue;
+                return None;
             };
             let handle = AccountHandle {
                 id: id.clone(),
-                dir: dir.clone(),
+                dir,
                 registry: Arc::downgrade(self),
             };
             match backend.restore(handle).await {
                 Ok(network) => {
                     info!(account = %id, network = ?meta.network, "restored account");
-                    restored.push(network);
+                    Some(network)
                 }
                 // Keep its data: the failure may be fixed by an update (e.g. a broken
                 // migration), and deleting would lose the account for good.
-                Err(e) => warn!(account = %id, "cannot restore account, skipping it: {e}"),
+                Err(e) => {
+                    warn!(account = %id, "cannot restore account, skipping it: {e}");
+                    None
+                }
             }
-        }
+        });
+        let restored: Vec<Arc<dyn Network>> = futures_util::future::join_all(restoring)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         // The same user signed in twice (e.g. the app stopped while a new sign-in replaced an
         // old one): keep the newest, drop the older copies.
         let mut kept: Vec<Arc<dyn Network>> = Vec::new();

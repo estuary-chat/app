@@ -60,6 +60,51 @@ class AppPrefsStoreTest {
         }
     }
 
+    /** Settings saved before 0.10.0, which had one switch where there are more now. */
+    @Test
+    fun olderSwitchesCarryOver() {
+        val dir = Files.createTempDirectory("estuary-prefs-test").toFile()
+        try {
+            val old = PropertiesFileStore(dir.resolve("old.properties"))
+            old.edit {
+                putBoolean("swipe_to_reply", false)
+                putBoolean("show_unsupported", false)
+            }
+            val read = AppPrefsStore(old).current
+            assertEquals(ReplySwipe.Off, read.replySwipe)
+            assertEquals(false, read.showUnsupportedWhatsApp)
+            // Left out on Matrix unless asked for.
+            assertEquals(false, read.showUnsupportedMatrix)
+
+            val fresh = AppPrefsStore(PropertiesFileStore(dir.resolve("fresh.properties"))).current
+            assertEquals(ReplySwipe.Left, fresh.replySwipe)
+            assertEquals(true, fresh.showUnsupportedWhatsApp)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hiddenTypesAreKeptOnlyOnceChanged() {
+        val dir = Files.createTempDirectory("estuary-prefs-test").toFile()
+        try {
+            val file = PropertiesFileStore(dir.resolve("prefs.properties"))
+            val store = AppPrefsStore(file)
+            store.update { it.copy(replySwipe = ReplySwipe.Right, doubleTap = DoubleTap.React) }
+            // Untouched: a later version's own list replaces it.
+            assertNull(file.getStringSet("hidden_event_types"))
+
+            store.update { it.copy(hiddenEventTypes = listOf("com.example.")) }
+            assertEquals(listOf("com.example."), AppPrefsStore(file).current.hiddenEventTypes)
+            store.update { it.copy(hiddenEventTypes = emptyList()) }
+            assertEquals(emptyList<String>(), AppPrefsStore(file).current.hiddenEventTypes)
+            store.update { it.copy(hiddenEventTypes = AppPrefs.DEFAULT_HIDDEN_TYPES.reversed()) }
+            assertNull(file.getStringSet("hidden_event_types"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun parsesHexColoursLikeAndroid() {
         assertEquals(0xFFFF0000.toInt(), parseArgbColor("#FF0000"))

@@ -145,19 +145,20 @@ impl WhatsAppNetwork {
     pub async fn default_timer(&self) -> Result<u32, CoreError> {
         match self.fetch_default_timer().await {
             Ok(seconds) => {
-                if let Err(e) = self
-                    .store
-                    .set_meta(META_DEFAULT_TIMER, seconds.to_string())
-                    .await
-                {
-                    warn!("cannot store WhatsApp state: {e}");
-                }
+                self.keep_default_timer(seconds).await;
                 Ok(seconds)
             }
             Err(e) => match self.store.meta(META_DEFAULT_TIMER).await? {
                 Some(stored) => Ok(stored.parse().unwrap_or(0)),
                 None => Err(e),
             },
+        }
+    }
+
+    async fn keep_default_timer(&self, seconds: u32) {
+        let kept = self.store.set_meta(META_DEFAULT_TIMER, seconds.to_string());
+        if let Err(e) = kept.await {
+            warn!("cannot store WhatsApp state: {e}");
         }
     }
 
@@ -202,10 +203,18 @@ impl WhatsAppNetwork {
             .await
     }
 
-    /// Reads the default timer again (after connecting), for new chats.
-    pub(super) async fn refresh_default_timer(&self) {
-        if let Err(e) = self.default_timer().await {
-            warn!("cannot read WhatsApp's default timer: {e}");
+    /// Reads the default timer again (after connecting), for new chats. Returns whether WhatsApp
+    /// said what it is.
+    pub(super) async fn refresh_default_timer(&self) -> bool {
+        match self.fetch_default_timer().await {
+            Ok(seconds) => {
+                self.keep_default_timer(seconds).await;
+                true
+            }
+            Err(e) => {
+                warn!("cannot read WhatsApp's default timer: {e}");
+                false
+            }
         }
     }
 }

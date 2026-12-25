@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.maplibre.compose.ExperimentalMaplibreComposeApi
 import org.maplibre.compose.camera.CameraPosition
 import org.maplibre.compose.map.createMapRuntime
 import org.maplibre.compose.style.BaseStyle
@@ -19,6 +20,7 @@ import javax.imageio.ImageIO
  * fail on a computer. It needs the network and the GPU, so it runs only when asked:
  * `ESTUARY_MAP_CHECK=1 ./gradlew :desktop:test --tests '*MapSnapshotCheck*'`.
  */
+@OptIn(ExperimentalMaplibreComposeApi::class)
 class MapSnapshotCheck {
 
     @Test

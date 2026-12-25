@@ -9,7 +9,7 @@
     <string name="date_today">Today</string>
     <string name="date_yesterday">Yesterday</string>
     <string name="add_account_subtitle">All your chats in one inbox. You can add more accounts later in Settings.</string>
-    <string name="add_account_matrix_summary">Sign in to any homeserver with native sliding sync</string>
+    <string name="add_account_matrix_summary">Sign in to your account on any server</string>
     <string name="add_account_whatsapp_summary">Link this device to your WhatsApp account</string>
     <string name="whatsapp_link_subtitle">Estuary becomes a linked device of the WhatsApp on your phone, like WhatsApp Web.</string>
     <string name="whatsapp_link_connecting">Connecting to WhatsApp…</string>
@@ -27,7 +27,7 @@
     <string name="whatsapp_link_unofficial">Estuary connects as a linked device, like WhatsApp Web, using an unofficial client. WhatsApp may restrict accounts that use unofficial clients.</string>
     <!-- Sign in -->
     <string name="login_title">Sign in to Matrix</string>
-    <string name="login_server_subtitle">Use any homeserver that supports native sliding sync.</string>
+    <string name="login_server_subtitle">Your homeserver is the part of your Matrix ID after the colon, such as matrix.org.</string>
     <string name="login_server_label">Homeserver</string>
     <string name="login_server_hint">For example matrix.org or https://matrix.example.com</string>
     <string name="login_sign_in_title">Sign in to %1$s</string>
@@ -124,7 +124,7 @@
     <string name="about_title">About Estuary</string>
     <string name="about_summary">Version, privacy and open-source licences</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_privacy">Estuary connects this device directly to your Matrix homeservers and to WhatsApp. Messages, keys and settings stay on this device (encrypted where the networks do it) and are never backed up to the cloud. Matrix calls go through the call server your homeserver names. Estuary sends nothing to its developers: no analytics, no ads, no tracking.</string>
+    <string name="about_privacy">Estuary connects this device directly to your Matrix homeservers and to WhatsApp. Messages, keys and settings stay on this device (encrypted where the networks do it) and are never backed up to the cloud. Matrix calls go through the call server your homeserver names. Estuary sends nothing to its developers by itself: no analytics, no ads, no tracking.</string>
     <string name="about_whatsapp">WhatsApp support uses an unofficial client: WhatsApp may limit or ban accounts that use one.</string>
     <string name="licenses_title">Open-source licences</string>
     <string name="licenses_summary">The libraries Estuary is built with, and their licences</string>
@@ -237,6 +237,9 @@
     <string name="timeline_start">This is the beginning of the conversation.</string>
     <string name="timeline_new_messages">New</string>
     <string name="timeline_edited">edited</string>
+    <!-- Under a long message: shows the rest of it, or hides it again. -->
+    <string name="timeline_read_more">Read more</string>
+    <string name="timeline_read_less">Show less</string>
     <string name="timeline_send_failed">Not sent</string>
     <string name="timeline_seen_by">Seen by %1$s</string>
     <plurals name="timeline_seen_by_more">
@@ -284,7 +287,7 @@
     <string name="ci_member_tag_saved">Tag updated</string>
     <string name="composer_send">Send</string>
     <string name="timeline_open_bubble">Open as bubble</string>
-    <string name="bubble_needs_approval">To let this chat float as a bubble, tap the bubble button on the notification that just came in.</string>
+    <string name="bubble_needs_approval">To let this chat float as a bubble, pull down your notifications, find the one for this chat and tap the button at its bottom right.</string>
     <string name="bubble_account_gone">The account of this chat is no longer signed in.</string>
     <string name="composer_emoji_tab">Emoji</string>
     <string name="composer_backspace">Delete</string>
@@ -294,8 +297,6 @@
     <string name="format_strikethrough">Strikethrough</string>
     <string name="format_monospace">Monospace</string>
     <string name="preferences_title">Preferences</string>
-    <string name="preferences_summary">Chats, media, notifications, privacy, links and wallpaper</string>
-    <string name="preferences_emoji">Emoji</string>
     <string name="preferences_skin_tone">Default skin tone</string>
     <string name="preferences_skin_tone_summary">For emoji that come in skin tones. Long-press an emoji in the picker to choose a different one for it.</string>
     <string name="preferences_skin_tone_none">No skin tone</string>
@@ -320,7 +321,6 @@
     <string name="settings_address">Address</string>
     <string name="settings_security">Verification</string>
     <string name="security_title">Verification and recovery</string>
-    <string name="security_no_identity">This account has no cross-signing identity yet. Set it up in another Matrix app such as Element, then come back.</string>
     <string name="security_verify_title">Verify this device</string>
     <string name="security_verify_subtitle">Confirm it's you, so this device can read your encrypted messages and others can trust it.</string>
     <string name="security_verified_title">This device is verified</string>
@@ -330,7 +330,7 @@
     <string name="security_or">or</string>
     <string name="security_recovery_key">Recovery key or passphrase</string>
     <string name="security_recovery_key_hint">The key you saved when you set up recovery</string>
-    <string name="security_no_way">Sign in to Element on another device, or set up recovery there, to verify this one.</string>
+    <string name="security_no_way">Your account has no recovery key and no other verified device to confirm this one with. If you use one elsewhere, set up a recovery key there first.</string>
     <string name="security_recovery_on">Recovery is set up: you can get your messages back on a new device with your recovery key.</string>
     <string name="security_recovery_off">Recovery isn't set up. Without it, you lose your encrypted history if you lose your devices.</string>
     <string name="security_recovery_incomplete">This device is missing some of your keys. Enter your recovery key to restore them.</string>
@@ -351,7 +351,7 @@
     <string name="security_request_title">Verification request</string>
     <string name="security_request_body">Another of your Matrix sessions asks to verify this device. Start only if you asked for it.</string>
     <string name="settings_appearance_open">Appearance and layout</string>
-    <string name="settings_appearance_summary">Theme, colors, text, chat list, bubbles</string>
+    <string name="settings_appearance_summary">Theme, colors, text, chat list, bubbles, wallpaper</string>
     <string name="appearance_reset">Reset</string>
     <string name="appearance_theme">Theme</string>
     <string name="appearance_theme_system">System</string>
@@ -436,6 +436,8 @@
     <string name="security_reset_password">Enter your account password to confirm the reset.</string>
     <string name="security_password">Password</string>
     <string name="security_reset_approve">Your server asks you to approve the reset in the browser. Open it, approve, then come back and continue.</string>
+    <string name="security_set_up_password">Enter your account password to finish setting up.</string>
+    <string name="security_set_up_approve">Your server asks you to approve this in the browser. Open it, approve, then come back and continue.</string>
     <string name="security_reset_open_browser">Open browser</string>
     <string name="security_reset_approved">I approved it, continue</string>
     <string name="message_more_reactions">More reactions</string>
@@ -712,6 +714,15 @@
     <string name="filter_account_chats">Show chats from</string>
     <string name="filter_account_spaces">Show spaces from</string>
     <string name="message_copy_link">Copy link</string>
+    <!-- Holding a link in a message (ui/timeline/LinkMenu.kt) -->
+    <string name="link_open">Open</string>
+    <string name="link_open_estuary">Open in Estuary</string>
+    <string name="link_open_browser">Open in browser</string>
+    <string name="link_share">Share link</string>
+    <string name="link_write_email">Write an email</string>
+    <string name="link_copy_email">Copy email address</string>
+    <string name="link_call">Call</string>
+    <string name="link_copy_number">Copy number</string>
     <string name="message_link_copied">Link copied</string>
     <string name="profile_copied">Copied</string>
     <!-- Profile sheet: the chats shared with the person (count). -->
@@ -819,6 +830,8 @@
     <string name="ci_share_history_not_allowed">Added. WhatsApp doesn't let linked devices share this group's messages yet, so share them from WhatsApp on your phone if you want to.</string>
     <string name="ci_share_history_nothing">Added. There were no recent messages to share.</string>
     <string name="ci_share_history_not_sent">Added, but the recent messages couldn't be sent</string>
+    <string name="composer_left_group">You're no longer in this group, so you can only read its messages.</string>
+    <string name="announcement_text_only">Replies to announcements can only be text for now</string>
     <string name="composer_only_admins_hint">Only admins can send messages</string>
     <string name="composer_only_admins">Only admins can send messages in this group. Commands like /help still work.</string>
     <string name="composer_emoji">Emoji and stickers</string>
@@ -855,9 +868,8 @@
     <string name="chat_option_mute_whatsapp">No notifications; syncs with WhatsApp on your phone</string>
     <string name="security_reset_identity">Can't verify? Reset your identity</string>
     <string name="security_set_up_identity">Set up encryption</string>
-    <string name="security_set_up_identity_text">This account has no encryption identity yet. Estuary will create one so your sessions can verify each other. You may be asked for your password.</string>
     <string name="security_reset_title">Reset your identity?</string>
-    <string name="security_reset_text">Only do this if you have no other signed-in session and lost your recovery key. Your key backup and recovery key are deleted, messages you can't read here stay unreadable, and the people you talk to will see that your identity changed. Afterwards, set up recovery again.</string>
+    <string name="security_reset_text">Only do this if you have no other signed-in session and lost your recovery key. Your key backup and recovery key are deleted, messages you can't read here stay unreadable, and the people you talk to will see that your identity changed. You get a new recovery key right after.</string>
     <string name="security_reset_confirm">Reset</string>
     <string name="message_copy">Copy</string>
     <string name="translate_title">Translation</string>
@@ -1035,7 +1047,7 @@
     <string name="notification_reaction">Reacted %1$s to: “%2$s”</string>
     <!-- The same, when the message's text isn't known; %1$s: the reaction -->
     <string name="notification_reaction_no_text">Reacted %1$s to your message</string>
-    <!-- The same, with Preferences › Hide message text on (no emoji, no text) -->
+    <!-- The same, with Settings › Notifications › Hide message text on (no emoji, no text) -->
     <string name="notification_reaction_hidden">Reacted to your message</string>
 
     <!-- Desktop: the tray (notification area) icon's menu -->
@@ -1054,7 +1066,7 @@
     <!-- Desktop tray menu, while muted: until when (a time, or a day and time), then the item that ends it -->
     <string name="tray_muted_until">Muted until %1$s</string>
     <string name="tray_unmute">Turn notifications back on</string>
-    <!-- Desktop, Preferences › Notifications: what the taskbar (or Dock) icon shows while there are unread chats -->
+    <!-- Desktop, Settings › Notifications: what the taskbar (or Dock) icon shows while there are unread chats -->
     <string name="prefs_taskbar_badge">Unread count on the taskbar icon</string>
     <string name="prefs_taskbar_badge_chats">Unread chats</string>
     <string name="prefs_taskbar_badge_messages">Unread messages</string>

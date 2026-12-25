@@ -5,6 +5,7 @@ import androidx.compose.runtime.setValue
 import chat.estuary.app.LocalApp
 import chat.estuary.resources.*
 import chat.estuary.ui.common.SheetDialog
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,9 +73,11 @@ import chat.estuary.core.ThreadSummary
 import chat.estuary.core.userMessage
 import chat.estuary.ui.common.formatChatTimestamp
 import chat.estuary.ui.common.messageBodyText
+import chat.estuary.ui.media.LoadBadge
+import chat.estuary.ui.media.MediaLoad
 import chat.estuary.ui.media.PdfListPreview
 import chat.estuary.ui.media.formatSize
-import chat.estuary.ui.media.rememberMedia
+import chat.estuary.ui.media.rememberTile
 import chat.estuary.ui.timeline.PreviewPrefs
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.pluralStringResource
@@ -175,27 +178,29 @@ fun GalleryScreen(chat: ChatRef, onBack: () -> Unit, onJump: (String) -> Unit) {
 
 @Composable
 private fun MediaCell(item: GalleryItem, accountId: String, onClick: () -> Unit) {
-    val media = (item.body as? MessageBody.Media)
-    val source = media?.media?.let { it.thumbnail ?: it.source }
-    val handle = rememberMedia(accountId, source)
+    val body = (item.body as? MessageBody.Media)
+    val media = body?.media
+    val video = body?.kind == MediaKind.VIDEO
+    val handle = media?.let { rememberTile(accountId, it, video) }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .padding(2.dp)
             .aspectRatio(1f)
+            .background(if (video) Color.Black else MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick),
     ) {
-        Box(Modifier.fillMaxSize().padding(0.dp)) {
-            val file = handle?.path
-            if (file != null) {
+        val file = handle?.path
+        when {
+            file != null ->
                 coil3.compose.AsyncImage(model = file, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                }
-            }
+            // A video without a preview: only its play icon.
+            media == null || handle == null -> Unit
+            // The photo itself can be big, or not downloaded by itself; and a failure can be retried.
+            media.thumbnail == null || handle.state is MediaLoad.Failed -> LoadBadge(handle, media)
+            else -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
-        if (media?.kind == MediaKind.VIDEO) {
+        if (video) {
             Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
         }
     }

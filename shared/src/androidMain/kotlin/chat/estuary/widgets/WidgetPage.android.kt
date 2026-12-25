@@ -67,7 +67,7 @@ private class AndroidWidgetPage(
 ) : WidgetPage {
     private val app = app.applicationContext
 
-    // The web view outlives the screens that show it (it's kept while the extension is open), so
+    // The web view outlives the screens that show it (it's kept while the widget is open), so
     // it holds the activity only while one shows it.
     private val context = MutableContextWrapper(this.app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -164,7 +164,7 @@ private class AndroidWidgetPage(
                 return true
             }
 
-            // No camera, microphone or location for extensions.
+            // No camera, microphone or location for widgets.
             override fun onPermissionRequest(request: PermissionRequest) = request.deny()
 
             override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) =

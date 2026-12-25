@@ -44,6 +44,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -81,16 +83,20 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
 /**
- * Everything about how Estuary looks: theme and colors, text, the chat list, message bubbles and
- * the tab bar, with a live preview at the top.
+ * Everything about how Estuary looks: theme and colors, text, the chat list, message bubbles, the
+ * chat wallpaper and the tab bar, with a live preview at the top.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppearanceScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val store = (LocalApp.current).appearance
     val appearance by store.state.collectAsStateWithLifecycle()
+    val prefsStore = LocalApp.current.prefs
+    val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
     Scaffold(
         modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(Res.string.settings_appearance)) },
@@ -235,6 +241,9 @@ fun AppearanceScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     onSelect = { t -> store.update { it.copy(messageTimes = t) } },
                 )
             }
+
+            SectionTitle(stringResource(Res.string.prefs_section_wallpaper))
+            SettingsCard { WallpaperSettings(prefs, prefsStore, snackbar) }
 
             Section(stringResource(Res.string.appearance_navigation)) {
                 Toggle(

@@ -1,23 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Settings › Preferences: sections -->
-    <string name="prefs_section_chats">Chats</string>
+    <!-- Settings: the preference pages (ui/settings/PreferencesScreen.kt) -->
+    <string name="prefs_section_messages">Messages</string>
+    <string name="prefs_section_messages_summary">Enter key, forwards, group events, unsupported messages</string>
+    <string name="prefs_section_chat_list">Chat list</string>
+    <string name="prefs_section_chat_list_summary">Start tab, favourites, spaces</string>
+    <string name="prefs_section_gestures">Gestures</string>
+    <string name="prefs_section_gestures_summary">Swipes, how far they go, double tap</string>
+    <string name="prefs_section_emoji">Emoji and reactions</string>
+    <string name="prefs_section_emoji_summary">Skin tone, quick reactions</string>
     <string name="prefs_section_media">Media</string>
+    <string name="prefs_section_media_summary">Automatic downloads, HD photos, gallery</string>
     <string name="prefs_section_notifications">Notifications</string>
+    <string name="prefs_section_notifications_summary">Message text, mentions, reactions</string>
     <string name="prefs_section_privacy">Privacy</string>
+    <string name="prefs_section_privacy_summary">Screenshots, keyboard, app lock, contacts</string>
+    <string name="prefs_section_calls_summary">Matrix calls, WhatsApp's call button</string>
     <string name="prefs_section_links">Links</string>
-    <string name="prefs_section_start">Start-up</string>
+    <string name="prefs_section_links_summary">Where links open, previews</string>
+    <string name="prefs_section_whatsapp">WhatsApp</string>
+    <string name="prefs_section_whatsapp_summary">Status, channels, deleted chats</string>
     <string name="prefs_section_wallpaper">Chat wallpaper</string>
-    <!-- Chats -->
+    <string name="settings_section_data">Backup and storage</string>
+    <!-- Gestures (ui/settings/GestureSettings.kt) -->
+    <string name="prefs_gestures_messages">In a chat</string>
+    <string name="prefs_swipe_reply_left">Left</string>
+    <string name="prefs_swipe_reply_right">Right</string>
+    <string name="prefs_swipe_reply_off">Off</string>
+    <string name="prefs_swipe_distance">How far to swipe</string>
+    <string name="prefs_swipe_distance_short">Short</string>
+    <string name="prefs_swipe_distance_long">Long</string>
+    <string name="prefs_swipe_chat_summary">What swiping a chat this way does</string>
+    <string name="prefs_swipe_vibration">Vibrate when swiping</string>
+    <string name="prefs_swipe_vibration_summary">A short tick when a swipe has gone far enough</string>
+    <string name="prefs_double_tap">Double tap a message</string>
+    <string name="prefs_double_tap_summary">React uses your first quick reaction</string>
+    <string name="prefs_double_tap_nothing">Nothing</string>
+    <string name="prefs_double_tap_reply">Reply</string>
+    <string name="prefs_double_tap_react">React</string>
+    <string name="prefs_try_message">Try it: swipe this message</string>
+    <string name="prefs_try_replied">Now you'd be replying</string>
+    <string name="prefs_try_chat">Try it here</string>
+    <string name="prefs_try_chat_summary">Swipe this chat left or right</string>
+    <!-- Unsupported messages (ui/settings/UnsupportedSettings.kt) -->
+    <string name="prefs_unsupported_whatsapp">On WhatsApp</string>
+    <string name="prefs_unsupported_whatsapp_summary">A note where someone sent something Estuary can't show yet. Messages only your phone can open are always noted.</string>
+    <string name="prefs_unsupported_matrix">On Matrix</string>
+    <string name="prefs_unsupported_matrix_summary">Mostly data that other apps and widgets keep in the room. Messages that couldn't be decrypted are always noted.</string>
+    <string name="prefs_hide_widget_data">Leave out data of widgets you use</string>
+    <string name="prefs_hide_widget_data_summary">No notes for what a widget in the chat reads or sends with your permission</string>
+    <string name="prefs_hidden_types">Never shown</string>
+    <plurals name="prefs_hidden_types_summary">
+        <item quantity="one">%1$d kind of message</item>
+        <item quantity="other">%1$d kinds of messages</item>
+    </plurals>
+    <string name="prefs_hidden_types_about">Matrix messages whose type starts with one of these never leave a note. Changes show the next time you open a chat.</string>
+    <string name="prefs_hidden_types_add">Type, or how it starts</string>
+    <string name="prefs_hidden_types_add_action">Add</string>
+    <string name="prefs_hidden_types_remove">Remove %1$s</string>
+    <string name="prefs_hidden_types_reset">Reset</string>
+    <string name="prefs_hidden_types_done">Done</string>
+    <!-- Messages -->
     <string name="prefs_enter_sends">Enter key sends</string>
     <string name="prefs_enter_sends_automatic">With a hardware keyboard</string>
     <string name="prefs_enter_sends_always">Always</string>
     <string name="prefs_enter_sends_never">Never (Enter starts a new line)</string>
     <string name="prefs_swipe_reply">Swipe to reply</string>
-    <string name="prefs_swipe_reply_summary">Swipe a message to the left to reply to it</string>
+    <string name="prefs_swipe_reply_summary">Which way to swipe a message to reply to it</string>
     <string name="prefs_room_events">Show room events</string>
     <string name="prefs_unsupported">Show unsupported messages</string>
-    <string name="prefs_unsupported_summary">Messages Estuary can't show yet appear as a note in the chat, so you know something was sent</string>
     <string name="prefs_room_events_summary">Show who joins, leaves or is added, name changes and other group events in chats</string>
     <string name="prefs_large_emoji">Large emoji</string>
     <string name="prefs_large_emoji_summary">A message of only a few emoji shows them big, without a bubble</string>

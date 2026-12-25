@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  The page around a room widget ("extension"), as Element Web's own page is around its widget
+  The page around a room widget, as Element Web's own page is around its widget
   frames: the widget runs in a sandboxed frame of its own origin and talks to this page with
   postMessage (the widget API); this page passes those messages to the app and back.
 
@@ -64,7 +64,7 @@
   // Element Web's sandbox for widgets, less presentation; no camera or microphone.
   frame.setAttribute("sandbox", "allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts allow-downloads allow-modals");
   frame.setAttribute("allow", "clipboard-write; fullscreen");
-  frame.setAttribute("title", "Extension");
+  frame.setAttribute("title", "Widget");
   frame.src = url.href;
 
   var loaded = false;

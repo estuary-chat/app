@@ -1,6 +1,18 @@
 package chat.estuary.ui.timeline
 
 import chat.estuary.ui.chatinfo.ChoiceDialog
+import chat.estuary.prefs.AppPrefsStore
+import chat.estuary.prefs.DoubleTap
+import chat.estuary.prefs.ReplySwipe
+import chat.estuary.ui.common.SwipeToReplyArrow
+import chat.estuary.ui.common.swipeToReply
+import chat.estuary.ui.emoji.EmojiPrefs
+import chat.estuary.widgets.WidgetMode
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import chat.estuary.widgets.WidgetsViewModel
+import androidx.compose.foundation.layout.navigationBarsPadding
+import chat.estuary.ui.common.ScaffoldPadding
 import chat.estuary.ui.common.onSecondaryClick
 import chat.estuary.ui.channels.ChannelBar
 import chat.estuary.ui.channels.compactCount
@@ -81,9 +93,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.LayoutDirection
 import chat.estuary.core.ReadReceipt
 import chat.estuary.core.ReplyPreview
 import chat.estuary.ui.common.SendingClock
@@ -120,6 +130,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
@@ -174,6 +185,7 @@ import chat.estuary.core.FormattedText
 import chat.estuary.core.EventResponse
 import chat.estuary.scheduled.ScheduledMessage
 import chat.estuary.core.MessageBody
+import chat.estuary.core.UndecryptableReason
 import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
 import chat.estuary.core.TypingActivity
@@ -188,7 +200,9 @@ import chat.estuary.ui.common.formatTime
 import chat.estuary.ui.common.identityTextColor
 import chat.estuary.ui.common.messageBodyText
 import chat.estuary.ui.common.stateChangeText
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -223,13 +237,14 @@ import chat.estuary.ui.media.formatDuration
 import chat.estuary.ui.media.sendDrafts
 import chat.estuary.ui.media.sendKeyboardContent
 import chat.estuary.ui.media.keyboardImageIsPhoto
-import chat.estuary.widgets.ExtensionPicker
-import chat.estuary.widgets.ExtensionsBar
-import chat.estuary.widgets.ExtensionsLayout
-import chat.estuary.widgets.extensionRequests
-import chat.estuary.widgets.rememberExtensionOpener
-import chat.estuary.widgets.rememberExtensions
+import chat.estuary.widgets.WidgetPicker
+import chat.estuary.widgets.WidgetsBar
+import chat.estuary.widgets.WidgetsLayout
+import chat.estuary.widgets.widgetRequests
+import chat.estuary.widgets.rememberWidgetOpener
+import chat.estuary.widgets.rememberWidgets
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
 import chat.estuary.ui.media.sendVoice
 import com.mohamedrejeb.richeditor.annotation.ExperimentalRichTextApi
 import com.mohamedrejeb.richeditor.model.RichTextState
@@ -255,6 +270,8 @@ fun TimelineScreen(
     onOpenThreads: (() -> Unit)? = null,
     /** Matrix: verify a person (from their profile): their user ID and name. */
     onVerifyUser: ((userId: String, name: String?) -> Unit)? = null,
+    /** Matrix: verify this device (from a message that can't be read until then). */
+    onVerifyDevice: (() -> Unit)? = null,
 ) {
     val prefs by (LocalApp.current).prefs.prefs.collectAsStateWithLifecycle()
     // A locked chat asks first (opened from a notification, shortcut, link or bubble).
@@ -273,10 +290,21 @@ fun TimelineScreen(
                 onOpenInfo = onOpenInfo,
                 onOpenThreads = onOpenThreads,
                 onVerifyUser = onVerifyUser,
+                onVerifyDevice = onVerifyDevice,
             )
         }
     }
 }
+
+/** Which messages Estuary can't show leave a note in a chat on [network]: as the user chose, now and later. */
+private fun unsupportedShown(network: NetworkKind, store: AppPrefsStore, widgets: WidgetsViewModel?): Flow<UnsupportedShown> =
+    if (network == NetworkKind.WHATS_APP) {
+        store.prefs.map { UnsupportedShown(it.showUnsupportedWhatsApp) }
+    } else {
+        store.prefs.combine(widgets?.dataTypes ?: flowOf(emptySet())) { prefs, types ->
+            UnsupportedShown(prefs.showUnsupportedMatrix, prefs.hiddenEventTypes, if (prefs.hideWidgetData) types else emptySet())
+        }
+    }.distinctUntilChanged()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -292,12 +320,30 @@ private fun TimelineContent(
     onOpenInfo: (() -> Unit)?,
     onOpenThreads: (() -> Unit)?,
     onVerifyUser: ((userId: String, name: String?) -> Unit)?,
+    onVerifyDevice: (() -> Unit)?,
 ) {
     val platform = LocalApp.current.platform
     val prefsStore = (LocalApp.current).prefs
+    val app = LocalApp.current
+    // Matrix rooms' widgets; not in a thread's own screen.
+    val widgets = if (threadRoot == null) rememberWidgets(chat) else null
     val viewModel = coreViewModel(key = "timeline:${chat.accountId}:${chat.id}:${threadRoot.orEmpty()}") {
-        TimelineViewModel(it, chat, isDirect, threadRoot, showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents }, showUnsupported = prefsStore.prefs.map { p -> p.showUnsupported })
+        TimelineViewModel(
+            it,
+            app.appScope,
+            chat,
+            isDirect,
+            threadRoot,
+            showRoomEvents = prefsStore.prefs.map { p -> p.showRoomEvents },
+            unsupported = unsupportedShown(chat.network, prefsStore, widgets),
+        )
     }
+    LaunchedEffect(viewModel) {
+        // Read from the moment it opens, also when it's closed before its messages have loaded.
+        viewModel.markAsRead()
+        viewModel.refreshDetails()
+    }
+    val hasLeft by viewModel.hasLeft.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     // The composer's keys asking the message list for a page, or the highlighted message's actions.
     val listRequests = remember(viewModel) { ListRequests() }
@@ -306,7 +352,6 @@ private fun TimelineContent(
         state.keyboardTarget?.let { key -> state.rows?.firstOrNull { it.key == key }?.let(::targetEvent) }
     }
     val snackbar = remember { SnackbarHostState() }
-    val app = LocalApp.current
     val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
 
     var forwarding by remember { mutableStateOf<List<TimelineEvent>?>(null) }
@@ -344,19 +389,20 @@ private fun TimelineContent(
         )
     }
     var picked by remember { mutableStateOf<List<String>?>(null) }
+    // Answers to a WhatsApp community's announcements: text only, until it's known that phones
+    // show anything else sent as one.
+    val textOnly = chat.network == NetworkKind.WHATS_APP && threadRoot != null
     val keyboardImages = rememberCoroutineScope()
-    // Matrix rooms' extensions (widgets); not in a thread's own screen.
-    val extensions = if (threadRoot == null) rememberExtensions(chat) else null
-    val extensionOpener = extensions?.let { rememberExtensionOpener(it) }
-    val extensionWidgets = extensions?.widgets?.collectAsStateWithLifecycle()
-    val extensionsManaged = extensions?.canManage?.collectAsStateWithLifecycle()
-    var pickingExtension by remember { mutableStateOf(false) }
-    if (pickingExtension && extensions != null && extensionOpener != null) {
-        ExtensionPicker(extensions, extensionOpener) { pickingExtension = false }
+    val widgetOpener = widgets?.let { rememberWidgetOpener(it) }
+    val roomWidgets = widgets?.widgets?.collectAsStateWithLifecycle()
+    val widgetsManaged = widgets?.canManage?.collectAsStateWithLifecycle()
+    var pickingWidget by remember { mutableStateOf(false) }
+    if (pickingWidget && widgets != null && widgetOpener != null) {
+        WidgetPicker(widgets, widgetOpener) { pickingWidget = false }
     }
     // Opened from the chat's info, or its chip asked back.
-    LaunchedEffect(extensionOpener) {
-        extensionOpener?.let { opener -> extensionRequests.filterNotNull().collect { opener.take(it) } }
+    LaunchedEffect(widgetOpener) {
+        widgetOpener?.let { opener -> widgetRequests.filterNotNull().collect { opener.take(it) } }
     }
     var sharingLocation by remember { mutableStateOf(false) }
     val locationPermission = rememberPermission(AppPermission.Location) { granted -> if (granted) sharingLocation = true }
@@ -438,7 +484,13 @@ private fun TimelineContent(
     val pickMedia = rememberMediaPicker(MediaChoice.ImagesAndVideos, max = 30) { uris -> if (uris.isNotEmpty()) picked = uris }
     val pickFiles = rememberDocumentPicker(multiple = true) { uris -> if (uris.isNotEmpty()) picked = uris }
     val camera = rememberCameraCapture { uri -> picked = listOf(uri) }
-    if (attaching) {
+    if (textOnly && (attaching || picked != null)) {
+        LaunchedEffect(Unit) {
+            attaching = false
+            picked = null
+            platform.toast(Res.string.announcement_text_only)
+        }
+    } else if (attaching) {
         AttachSheet(
             onDismiss = { attaching = false },
             onGallery = pickMedia,
@@ -454,11 +506,11 @@ private fun TimelineContent(
             onFormatting = { formatting = !formatting },
             onContact = pickContact,
             onCallLink = if (chat.network == NetworkKind.WHATS_APP && threadRoot == null) ({ makingCallLink = true }) else null,
-            // Rooms with extensions, or where the user may add one.
-            onExtensions = if (extensionWidgets?.value.isNullOrEmpty() && extensionsManaged?.value != true) {
+            // Rooms with widgets, or where the user may add one.
+            onWidgets = if (roomWidgets?.value.isNullOrEmpty() && widgetsManaged?.value != true) {
                 null
             } else {
-                { pickingExtension = true }
+                { pickingWidget = true }
             },
         )
     }
@@ -480,7 +532,7 @@ private fun TimelineContent(
             }
         }
     }
-    picked?.let { uris ->
+    picked?.takeIf { !textOnly }?.let { uris ->
         SendMediaDialog(
             uris = uris,
             caption = pickedCaption,
@@ -492,7 +544,7 @@ private fun TimelineContent(
             onSend = { drafts, hd ->
                 picked = null
                 pickedCaption = null
-                sendDrafts(app, chat, drafts, hd, viewModel.takeReply())
+                sendDrafts(app, chat, drafts, hd, viewModel.takeReply(), threadRoot)
             },
         )
     }
@@ -528,11 +580,14 @@ private fun TimelineContent(
     }
 
     AppBackHandler(enabled = app.platform.mouseAndKeyboard && state.selected.isNotEmpty(), onBack = viewModel::clearSelection)
-    ExtensionsLayout(extensions, extensionOpener, modifier) {
+    WidgetsLayout(widgets, widgetOpener, modifier) {
     Scaffold(
         // Files dragged onto the chat (desktop): the same screen as attaching them.
         modifier = Modifier.dropToSend { picked = it },
         topBar = {
+            // A pinned widget may be in the chat's bar's place.
+            val openWidget = widgets?.open?.collectAsStateWithLifecycle()?.value
+            val barCovered = openWidget != null && openWidget.mode == WidgetMode.Pinned && openWidget.coversTopBar
             Column {
             if (state.selected.isNotEmpty()) {
                 val selectedEvents = viewModel.selectedEvents()
@@ -592,6 +647,14 @@ private fun TimelineContent(
                             },
                         )
                     },
+                )
+            } else if (barCovered) {
+                // What the bar keeps clear of (the status bar) stays so.
+                Spacer(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .windowInsetsTopHeight(WindowInsets.statusBars),
                 )
             } else TopAppBar(
                 navigationIcon = {
@@ -673,7 +736,7 @@ private fun TimelineContent(
                     }
                 },
             )
-            PinnedBar(
+            if (!barCovered) PinnedBar(
                 pinned = state.pinned,
                 onJump = { id -> app.pendingFocus.value = chat to id },
                 onShowAll = { showPins = true },
@@ -681,8 +744,8 @@ private fun TimelineContent(
             liveShares[chat]?.let { until ->
                 LiveShareBanner(until) { app.liveLocation.stop(chat) }
             }
-            if (extensions != null && extensionOpener != null) {
-                ExtensionsBar(extensions, extensionOpener) { pickingExtension = true }
+            if (widgets != null && widgetOpener != null) {
+                WidgetsBar(widgets, widgetOpener, onBack = onBack) { pickingWidget = true }
             }
             }
         },
@@ -693,6 +756,8 @@ private fun TimelineContent(
             // A WhatsApp channel is read-only: its bar instead of the composer.
             if (chatSummary?.isChannel == true) {
                 ChannelBar(chat, muted = chatSummary?.isMuted == true)
+            } else if (hasLeft) {
+                LeftGroupBar()
             } else Column {
             if (threadRoot == null) {
                 ScheduledBar(
@@ -704,6 +769,7 @@ private fun TimelineContent(
             }
             Composer(
                 onlyAdmins = onlyAdminsPost,
+                textOnly = textOnly,
                 onSend = viewModel::send,
                 onSchedule = if (threadRoot == null) {
                     { message, at ->
@@ -786,10 +852,10 @@ private fun TimelineContent(
                 // the photo composer, as if attached.
                 onKeyboardImage = { uri ->
                     keyboardImages.launch {
-                        if (keyboardImageIsPhoto(app, uri)) {
+                        if (textOnly || keyboardImageIsPhoto(app, uri)) {
                             picked = listOf(uri)
                         } else {
-                            sendKeyboardContent(app, chat, uri, viewModel.takeReply())
+                            sendKeyboardContent(app, chat, uri, viewModel.takeReply(), threadRoot)
                         }
                     }
                 },
@@ -803,7 +869,7 @@ private fun TimelineContent(
                     null
                 },
                 onSticker = { viewModel.sendSticker(it) },
-                makeSticker = if (chat.network == NetworkKind.WHATS_APP) {
+                makeSticker = if (chat.network == NetworkKind.WHATS_APP && !textOnly) {
                     { uri ->
                         // As a sticker from the keyboard: made 512×512 WebP and sent.
                         sendKeyboardContent(app, chat, uri, viewModel.takeReply())
@@ -811,12 +877,12 @@ private fun TimelineContent(
                 } else {
                     null
                 },
-                sendPackSticker = if (chat.network == NetworkKind.WHATS_APP) {
+                sendPackSticker = if (chat.network == NetworkKind.WHATS_APP && !textOnly) {
                     { file -> sendPackSticker(app, chat, file, viewModel.takeReply()) }
                 } else {
                     null
                 },
-                recentStickers = if (chat.network == NetworkKind.WHATS_APP) {
+                recentStickers = if (chat.network == NetworkKind.WHATS_APP && !textOnly) {
                     { sticker ->
                         sendRecentSticker(app, chat, sticker, state.replyTo?.eventId)
                         viewModel.cancelReply()
@@ -824,7 +890,7 @@ private fun TimelineContent(
                 } else {
                     null
                 },
-                onVoice = { recording -> sendVoice(app, chat, recording, viewModel.takeReply()) },
+                onVoice = { recording -> sendVoice(app, chat, recording, viewModel.takeReply(), threadRoot) },
             )
             }
         },
@@ -839,8 +905,10 @@ private fun TimelineContent(
             }
             return@Scaffold
         }
+        val verifyDevice by rememberUpdatedState(onVerifyDevice)
         val extras = remember(chat, state.starred) {
-            BubbleExtras(chat, state.starred) { event -> profile = Triple(event.senderId, event.senderName, event.senderAvatar) }
+            val verify: () -> Unit = { verifyDevice?.invoke() }
+            BubbleExtras(chat, state.starred, verify.takeIf { onVerifyDevice != null }) { event -> profile = Triple(event.senderId, event.senderName, event.senderAvatar) }
         }
         val openPerson = remember { OpenPerson { id, personName, avatar -> profile = Triple(id, personName, avatar) } }
         // A place or live location opened on the map (its message).
@@ -856,15 +924,21 @@ private fun TimelineContent(
             }
         }
         val openLocation: (TimelineEvent) -> Unit = remember { { event -> event.eventId?.let { locationFor = it } } }
+        val listState = rememberLazyListState()
+        val makeRoomBelow: (Int) -> Unit = remember(listState) {
+            { pixels -> listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset + pixels) }
+        }
         androidx.compose.runtime.CompositionLocalProvider(
             LocalMatrixLinks provides matrixLinks,
             LocalBubbleExtras provides extras,
             LocalOpenPerson provides openPerson,
             LocalOpenLocation provides openLocation,
+            LocalMakeRoomBelow provides makeRoomBelow,
         ) {
             TimelineList(
                 rows,
                 state,
+                listState,
                 padding,
                 viewModel,
                 chat,
@@ -875,7 +949,11 @@ private fun TimelineContent(
                 isDirect = isDirect,
                 listRequests = listRequests,
                 looks = BubbleLooks(
-                    swipeToReply = prefs.swipeToReply,
+                    replySwipe = prefs.replySwipe,
+                    replySwipeDistance = prefs.replySwipeDistance,
+                    swipeVibration = prefs.swipeVibration,
+                    doubleTap = prefs.doubleTap,
+                    canReact = !hasLeft,
                     largeEmoji = prefs.largeEmoji,
                     onWallpaper = !prefs.wallpaper.isNullOrBlank(),
                 ),
@@ -928,14 +1006,15 @@ private fun TimelineContent(
 
 /**
  * The messages, newest at the bottom. Swiping the background between messages to the left slides
- * everything over to reveal each message's time; swiping a message itself to the left replies to
- * it (the two gestures never compete: a message takes the drags that start on it).
+ * everything over to reveal each message's time; swiping a message itself replies to it (the two
+ * gestures never compete: a message takes the drags that start on it).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TimelineList(
     rows: List<TimelineRow>,
     state: TimelineUiState,
+    listState: LazyListState,
     padding: PaddingValues,
     viewModel: TimelineViewModel,
     chat: ChatRef,
@@ -948,7 +1027,6 @@ private fun TimelineList(
     listRequests: ListRequests = remember { ListRequests() },
 ) {
     val platform = LocalApp.current.platform
-    val listState = rememberLazyListState()
     val listScope = rememberCoroutineScope()
     var history by remember { mutableStateOf<List<EditVersion>?>(null) }
     var source by remember { mutableStateOf<String?>(null) }
@@ -959,12 +1037,28 @@ private fun TimelineList(
     val revealWidth = with(LocalDensity.current) { TIME_REVEAL_WIDTH.toPx() }
     val reveal = remember { Animatable(0f) }
 
-    // Near the oldest loaded message (end of the reversed list): fetch older history.
-    LaunchedEffect(listState, rows.size) {
+    // Near the oldest loaded message (end of the reversed list): fetch older history. Once a page
+    // is in, the next one if that's still so: a page can hold nothing this chat shows (reactions,
+    // room events, other threads' messages), and a thread's first ones often do.
+    val emptyPages = remember { intArrayOf(0) }
+    LaunchedEffect(rows.size) { emptyPages[0] = 0 }
+    LaunchedEffect(listState, rows.size, state.paginating) {
+        if (state.paginating) return@LaunchedEffect
+        // Going on by itself, not because the user scrolled: a moment for the page to show up
+        // first, and not after an error, nor for ever.
+        var alone = true
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
             .distinctUntilChanged()
             .collect { lastVisible ->
-                if (lastVisible >= rows.size - PAGINATION_THRESHOLD) viewModel.loadOlder()
+                val scrolled = !alone
+                alone = false
+                if (lastVisible < rows.size - PAGINATION_THRESHOLD) return@collect
+                if (!scrolled) {
+                    if (viewModel.state.value.olderFailed || emptyPages[0] >= MAX_EMPTY_PAGES) return@collect
+                    if (emptyPages[0] > 0) kotlinx.coroutines.delay(PAGE_SETTLE_MS)
+                }
+                emptyPages[0]++
+                viewModel.loadOlder()
             }
     }
     // The chat is on screen: new messages count as read.
@@ -973,7 +1067,10 @@ private fun TimelineList(
     val newest = newestFirst.firstOrNull()
     LaunchedEffect(newest?.key) {
         val own = (newest as? TimelineRow.Bubble)?.event?.isOwn == true
-        if (newest != null && (own || listState.firstVisibleItemIndex <= 1)) listState.animateScrollToItem(0)
+        // (The end of a long message may be further down than what's being read of it.)
+        val atBottom = listState.firstVisibleItemIndex <= 1 &&
+            listState.firstVisibleItemScrollOffset < listState.layoutInfo.viewportSize.height / 2
+        if (newest != null && (own || atBottom)) listState.animateScrollToItem(0)
     }
     var actionsFor by remember { mutableStateOf<TimelineEvent?>(null) }
     // Opened with Enter on the chosen message: the menu answers to the arrow keys at once.
@@ -1003,6 +1100,16 @@ private fun TimelineList(
         val inSight = item != null && item.offset >= layout.viewportStartOffset && item.offset + item.size <= layout.viewportEndOffset
         if (!inSight) listState.animateScrollToItem(index, -layout.viewportSize.height / 3)
     }
+    // A community's announcements: an answer goes in the message's thread.
+    val answersInThreads by viewModel.answersInThreads.collectAsStateWithLifecycle()
+    val inThreads = answersInThreads && threadRoot == null
+    val openThreadNow by rememberUpdatedState(onOpenThread)
+    val startReply: (TimelineEvent) -> Unit = remember(viewModel, inThreads) { { event ->
+        val open = openThreadNow
+        val id = event.eventId
+        if (inThreads && open != null && id != null) open(id) else viewModel.startReply(event)
+    } }
+
     var infoFor by remember { mutableStateOf<TimelineEvent?>(null) }
     var viewer by remember { mutableStateOf<ViewerItem?>(null) }
     // The message it's from, so the viewer can page through the chat's other photos and videos.
@@ -1021,7 +1128,7 @@ private fun TimelineList(
                 eventOf = { id -> loaded[id] },
                 onReply = { event ->
                     viewer = null
-                    viewModel.startReply(event)
+                    startReply(event)
                 },
                 onReact = viewModel::toggleReaction,
                 onForward = { event -> onForward(listOf(event)) },
@@ -1070,10 +1177,10 @@ private fun TimelineList(
         event = event,
         accountId = chat.accountId,
         onReport = if (adminReports) { { viewModel.reportToAdmins(event, reportedText) } } else null,
-        onReply = { viewModel.startReply(event) },
+        onReply = { startReply(event) },
         onEdit = { viewModel.startEdit(event) },
         onAskDelete = { deleting = event },
-        onThread = if (threadRoot == null && onOpenThread != null && chat.network == NetworkKind.MATRIX) {
+        onThread = if (threadRoot == null && onOpenThread != null && (chat.network == NetworkKind.MATRIX || answersInThreads)) {
             { event.eventId?.let(onOpenThread) }
         } else {
             null
@@ -1126,6 +1233,7 @@ private fun TimelineList(
             fromKeys = actionsFromKeys,
             imagePacks = imagePacks,
             accountId = chat.accountId,
+            canReact = looks.canReact,
         )
     }
     deleting?.let { event -> DeleteMessageDialog(onDismiss = { deleting = null }, onDelete = { viewModel.delete(event) }) }
@@ -1224,7 +1332,7 @@ private fun TimelineList(
     // Opened from a search result (or a quote further back): load older messages until it is
     // there, then scroll to it.
     // Opening a chat with unread messages: start at the first of them, with the "new messages"
-    // divider near the top (Settings › Preferences › Open at first unread message). Older messages
+    // divider near the top (Settings › Messages › Open at first unread message). Older messages
     // load until the divider is there, a few pages at most.
     val jumpToUnread = remember { app.prefs.current.jumpToUnread && threadRoot == null }
     var unreadJumpDone by rememberSaveable(chat.accountId, chat.id) { mutableStateOf(!jumpToUnread) }
@@ -1354,6 +1462,10 @@ private fun TimelineList(
         else -> DownTarget.Latest
     }
 
+    // What the rows need of the state, rather than all of it (which changes with every page).
+    val selected = state.selected
+    val keyboardTarget = state.keyboardTarget
+    val paginating = rememberUpdatedState(state.paginating)
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -1382,15 +1494,15 @@ private fun TimelineList(
                     when (row) {
                         is TimelineRow.Bubble -> Box(
                             Modifier.highlight(
-                                row.event.eventId == highlighted || row.key == state.keyboardTarget ||
-                                    (row.event.eventId != null && row.event.eventId in state.selected),
+                                row.event.eventId == highlighted || row.key == keyboardTarget ||
+                                    (row.event.eventId != null && row.event.eventId in selected),
                             ),
                         ) {
                             MessageBubble(
                                 row = row,
                                 reveal = { reveal.value },
                                 revealWidth = revealWidth,
-                                onReply = viewModel::startReply,
+                                onReply = startReply,
                                 onQuoteClick = { reply -> openQuote(reply, row.event.eventId) },
                                 // A scheduled message's placeholder: nothing to do with it yet.
                                 onLongPress = { if (!it.isWaitingScheduled()) actionsFor = it },
@@ -1404,7 +1516,7 @@ private fun TimelineList(
                                 onEndPoll = viewModel::endPoll,
                                 onAddPollAnswer = viewModel::addPollAnswer,
                                 onRespondToEvent = viewModel::respondToEvent,
-                                selecting = state.selected.isNotEmpty(),
+                                selecting = selected.isNotEmpty(),
                                 onToggleSelect = viewModel::toggleSelected,
                                 onOpenThread = if (threadRoot == null && onOpenThread != null) {
                                     { e: TimelineEvent -> e.eventId?.let(onOpenThread) }
@@ -1417,8 +1529,8 @@ private fun TimelineList(
                         // Selected (or jumped to) as one message, like a bubble.
                         is TimelineRow.Gallery -> Box(
                             Modifier.highlight(
-                                row.key == state.keyboardTarget ||
-                                    row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in state.selected) },
+                                row.key == keyboardTarget ||
+                                    row.events.any { it.eventId != null && (it.eventId == highlighted || it.eventId in selected) },
                             ),
                         ) {
                             GalleryRow(
@@ -1428,8 +1540,8 @@ private fun TimelineList(
                                     viewerFrom = event
                                     viewer = item
                                 },
-                                selecting = state.selected.isNotEmpty(),
-                                albumSelected = row.events.mapNotNull { it.eventId }.let { it.isNotEmpty() && state.selected.containsAll(it) },
+                                selecting = selected.isNotEmpty(),
+                                albumSelected = row.events.mapNotNull { it.eventId }.let { it.isNotEmpty() && selected.containsAll(it) },
                                 onToggleSelect = { viewModel.toggleSelectedAll(row.events) },
                                 onToggleReaction = viewModel::toggleReaction,
                                 onSaveAll = { saveMediaForUser(app, chat.accountId, row.events) },
@@ -1450,8 +1562,10 @@ private fun TimelineList(
                     }
                 }
             }
-            if (state.paginating) {
-                item(key = "paginating") {
+            // Always there, reading for itself whether a page is loading: that comes and goes
+            // without the list being made again.
+            item(key = "paginating") {
+                if (paginating.value) {
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                     }
@@ -1508,14 +1622,17 @@ private fun JumpToLatestButton(newCount: Int, target: DownTarget, onClick: () ->
 
 private const val PAGINATION_THRESHOLD = 10
 
+/** Pages in a row that add nothing to the chat, before it waits for the user to scroll. */
+private const val MAX_EMPTY_PAGES = 20
+
+/** How long a loaded page may take to show up in the list. */
+private const val PAGE_SETTLE_MS = 150L
+
 /** How far the messages slide to show their times. */
 private val TIME_REVEAL_WIDTH = 72.dp
 
 /** Room left of others' messages in groups for the sender's picture. */
 private val AVATAR_SLOT = 38.dp
-
-/** How far a message is swiped to reply. */
-private val REPLY_SWIPE = 64.dp
 
 /**
  * The room kept beside a message on its open side (right of others', left of the user's own). It
@@ -1548,11 +1665,9 @@ private fun MessageBubble(
     val own = event.isOwn
     val appearance = LocalAppearance.current
     val colors = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
-    val replyDistance = with(LocalDensity.current) { REPLY_SWIPE.toPx() }
+    val replyDistance = with(LocalDensity.current) { looks.replySwipeDistance.dp.toPx() }
     val swipe = remember { Animatable(0f) }
-    val canReply = event.canReply && event.eventId != null && looks.swipeToReply
+    val canReply = event.canReply && event.eventId != null && looks.replySwipe != ReplySwipe.Off
     // A text of only 1 to 3 emoji shows them large, without a bubble.
     val emoji = (event.content as? EventContent.Message)?.body as? MessageBody.Text
     val bigEmoji = if (looks.largeEmoji && emoji != null && event.inReplyTo == null && !event.isForwarded &&
@@ -1617,22 +1732,7 @@ private fun MessageBubble(
                     .clickable(enabled = bubbleExtras != null) { bubbleExtras?.onSender?.invoke(event) },
             )
         }
-        if (canReply) {
-            Icon(
-                painterResource(Res.drawable.ic_reply),
-                contentDescription = null,
-                tint = colors.primary,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(24.dp)
-                    .graphicsLayer {
-                        val progress = (-swipe.value / replyDistance).coerceIn(0f, 1f)
-                        alpha = progress
-                        scaleX = 0.6f + 0.4f * progress
-                        scaleY = scaleX
-                    },
-            )
-        }
+        if (canReply) SwipeToReplyArrow(swipe, looks.replySwipe, replyDistance)
         Column(
             horizontalAlignment = if (own) Alignment.End else Alignment.Start,
             modifier = Modifier
@@ -1671,25 +1771,7 @@ private fun MessageBubble(
             val replyGesture = if (!canReply) {
                 Modifier
             } else {
-                Modifier.pointerInput(event.eventId) {
-                    var armed = false
-                    detectHorizontalDragGestures(
-                        onDragStart = { armed = false },
-                        onDragEnd = {
-                            if (swipe.value <= -replyDistance) onReply(event)
-                            scope.launch { swipe.animateTo(0f) }
-                        },
-                        onDragCancel = { scope.launch { swipe.animateTo(0f) } },
-                    ) { change, amount ->
-                        change.consume()
-                        val next = (swipe.value + amount).coerceIn(-replyDistance * 1.3f, 0f)
-                        if (!armed && next <= -replyDistance) {
-                            armed = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                        scope.launch { swipe.snapTo(next) }
-                    }
-                }
+                Modifier.swipeToReply(event.eventId, swipe, looks.replySwipe, replyDistance, looks.swipeVibration) { onReply(event) }
             }
             val onPress = {
                 when {
@@ -1715,10 +1797,17 @@ private fun MessageBubble(
             // Once one is used, the actions go until the mouse (or focus) comes to the message again.
             var used by remember { mutableStateOf(false) }
             LaunchedEffect(hovered, focused) { if (!hovered && !focused) used = false }
-            // The desktop: a double click on a message replies to it (not while selecting, where
-            // clicks must not wait to see whether a second follows).
-            val onDoubleClick: (() -> Unit)? =
-                if (hoverable && !selecting && event.canReply && event.eventId != null) ({ onReply(event) }) else null
+            // A double tap or click (Settings › Gestures); not while selecting, where taps must not
+            // wait to see whether a second follows.
+            val emojiPrefs = LocalApp.current.preferences("emoji")
+            val onDoubleClick: (() -> Unit)? = when {
+                selecting || event.eventId == null -> null
+                looks.doubleTap == DoubleTap.Reply && event.canReply -> ({ onReply(event) })
+                looks.doubleTap == DoubleTap.React && looks.canReact -> (
+                    { EmojiPrefs(emojiPrefs).quickReactions().firstOrNull()?.let { onToggleReaction(event, it) } }
+                )
+                else -> null
+            }
             // The message's touch area: the bubble and the gutter beside it on its open side, so a
             // short message can be swiped, pressed or selected from next to it too. The desktop's
             // actions show beside it there while the mouse is on it.
@@ -1730,6 +1819,7 @@ private fun MessageBubble(
                         MessageHoverBar(
                             event,
                             canReply = event.canReply && event.eventId != null,
+                            canReact = looks.canReact,
                             onReact = { used = true; onToggleReaction(event, it) },
                             onReply = { used = true; onReply(event) },
                             onMore = { used = true; onLongPress(event) },
@@ -1740,7 +1830,7 @@ private fun MessageBubble(
                 },
                 modifier = Modifier
                     .then(if (hoverable) Modifier.hoverable(hover).onFocusChanged { focused = it.hasFocus }.focusGroup() else Modifier)
-                    .onSecondaryClick(onHold)
+                    .onSecondaryClick { gestures.linkUnderMouse?.invoke() ?: onHold() }
                     .then(replyGesture)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -1975,15 +2065,16 @@ private fun BubbleBody(
     val body = (content as? EventContent.Message)?.body ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     when (body) {
-        is MessageBody.Text -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge)
+        is MessageBody.Text -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge, readMore = true)
         is MessageBody.Emote -> MessageText(
             body.text,
             body.html,
             MaterialTheme.typography.bodyLarge,
             fontStyle = FontStyle.Italic,
             prefix = "* $senderName ",
+            readMore = true,
         )
-        is MessageBody.Notice -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge, color = muted)
+        is MessageBody.Notice -> MessageText(body.text, body.html, MaterialTheme.typography.bodyLarge, color = muted, readMore = true)
         is MessageBody.Redacted,
         is MessageBody.UnableToDecrypt,
         is MessageBody.Unsupported,
@@ -1995,6 +2086,10 @@ private fun BubbleBody(
             val eventType = (body as? MessageBody.Unsupported)?.eventType
             val inWhatsApp = chat != null && chat.network == NetworkKind.WHATS_APP && eventType != null &&
                 (eventType == "view_once_unavailable" || !eventType.startsWith("view_once"))
+            // Verifying this device is what's missing: a tap leads there.
+            val verify = LocalBubbleExtras.current?.onVerifyDevice.takeIf {
+                (body as? MessageBody.UnableToDecrypt)?.reason.let { it == UndecryptableReason.NEEDS_VERIFICATION || it == UndecryptableReason.ONLY_VERIFIED_DEVICES }
+            }
             val app = LocalApp.current
             val text = messageBodyText(body)
             Text(
@@ -2002,11 +2097,11 @@ private fun BubbleBody(
                 if (inWhatsApp && eventType != "view_once_unavailable") stringResource(Res.string.wa_unsupported_open, text) else text,
                 style = MaterialTheme.typography.bodyMedium,
                 fontStyle = FontStyle.Italic,
-                color = if (inWhatsApp) MaterialTheme.colorScheme.primary else muted,
-                modifier = if (inWhatsApp) {
-                    Modifier.clickable { app.calls.openInWhatsApp(chat) }
-                } else {
-                    Modifier
+                color = if (inWhatsApp || verify != null) MaterialTheme.colorScheme.primary else muted,
+                modifier = when {
+                    inWhatsApp -> Modifier.clickable { app.calls.openInWhatsApp(chat) }
+                    verify != null -> Modifier.clickable(onClick = verify)
+                    else -> Modifier
                 },
             )
         }
@@ -2149,8 +2244,15 @@ private fun CallLogRow(row: TimelineRow.CallLog, onCall: (() -> Unit)?) {
 /** What the chat's preferences change about its messages. */
 @androidx.compose.runtime.Immutable
 private data class BubbleLooks(
-    /** Swiping a message to the left replies to it. */
-    val swipeToReply: Boolean = true,
+    /** Swiping a message this way replies to it, once it has moved this far (dp). */
+    val replySwipe: ReplySwipe = ReplySwipe.Left,
+    val replySwipeDistance: Int = 44,
+    /** A tick when a swipe has gone far enough. */
+    val swipeVibration: Boolean = true,
+    /** What a double tap or click on a message does. */
+    val doubleTap: DoubleTap = DoubleTap.Nothing,
+    /** Reactions can be sent (not to a group the user left). */
+    val canReact: Boolean = true,
     /** A message of only 1 to 3 emoji shows them large. */
     val largeEmoji: Boolean = true,
     /** A wallpaper is behind the messages. */
@@ -2266,10 +2368,12 @@ private fun Composer(
     sendPackSticker: ((String) -> Unit)? = null,
     /** Only admins may send messages here (and the user isn't one): only commands run. */
     onlyAdmins: Boolean = false,
+    /** No files or voice messages here. */
+    textOnly: Boolean = false,
 ) {
     val emojiPrefs = LocalApp.current.preferences("emoji")
     val drafts = LocalApp.current.drafts
-    // Settings › Chats › Enter sends.
+    // Settings › Messages › Enter sends.
     val enterSends = (LocalApp.current).prefs.prefs
         .collectAsStateWithLifecycle().value.enterSends.sends(LocalApp.current.platform.hardwareKeyboard)
     // The chat's draft, kept as it's typed (with its formatting).
@@ -2669,7 +2773,7 @@ private fun Composer(
             editing?.let { EditBar(onCancelEdit) }
         }
         Row(verticalAlignment = Alignment.Bottom) {
-            if (editing == null && onlyAdmins) {
+            if (editing == null && (onlyAdmins || textOnly)) {
                 Spacer(Modifier.width(12.dp))
             } else if (editing == null) {
                 IconButton(onClick = onAttach, modifier = Modifier.size(44.dp)) {
@@ -2710,7 +2814,7 @@ private fun Composer(
                 }
             }
             if (recording) {
-                RecordingBar(elapsed, cancelling, Modifier.weight(1f), showSlideHint = !desktopRecording)
+                RecordingBar({ elapsed }, cancelling, Modifier.weight(1f), showSlideHint = !desktopRecording)
             } else {
                 // The editor's text field refuses keyboard content, so it's taken here (GIFs and
                 // stickers from the keyboard are sent right away, like WhatsApp does).
@@ -2788,8 +2892,8 @@ private fun Composer(
                 }) {
                     Icon(Icons.AutoMirrored.Filled.Send, stringResource(Res.string.composer_send), tint = colors.primary)
                 }
-            } else if (onlyAdmins && text.isBlank() && editing == null) {
-                // No voice messages either; the field is for commands.
+            } else if ((onlyAdmins || textOnly) && text.isBlank() && editing == null) {
+                // No voice messages either (where only admins write, the field is for commands).
             } else if (text.isNotBlank() || editing != null) {
                 // Tap sends; hold to send later.
                 val haptics = LocalHapticFeedback.current
@@ -2936,7 +3040,7 @@ private const val KEYBOARD_HEIGHT = "keyboard_height"
 
 /** While recording: a red dot, the time, and how to cancel. */
 @Composable
-private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifier = Modifier, showSlideHint: Boolean = true) {
+private fun RecordingBar(elapsedMs: () -> Long, cancelling: Boolean, modifier: Modifier = Modifier, showSlideHint: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2944,7 +3048,7 @@ private fun RecordingBar(elapsedMs: Long, cancelling: Boolean, modifier: Modifie
     ) {
         Box(Modifier.size(10.dp).background(colors.error, CircleShape))
         Text(
-            formatDuration(elapsedMs),
+            formatDuration(elapsedMs()),
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(start = 8.dp),
         )
@@ -2978,8 +3082,8 @@ private fun AttachSheet(
     onEvent: (() -> Unit)? = null,
     /** Makes a WhatsApp call link to send; `null`: not here. */
     onCallLink: (() -> Unit)? = null,
-    /** The room's extensions (Matrix widgets); `null`: it has none. */
-    onExtensions: (() -> Unit)? = null,
+    /** The room's widgets; `null`: it has none. */
+    onWidgets: (() -> Unit)? = null,
 ) {
     AppPopup(onDismissRequest = onDismiss, scrollable = true) {
         Column(Modifier.padding(bottom = 24.dp)) {
@@ -2993,7 +3097,7 @@ private fun AttachSheet(
                 Triple(Res.drawable.ic_location, Res.string.attach_location, onLocation),
                 onContact?.let { Triple(Res.drawable.ic_contact, Res.string.attach_contact, it) },
                 onCallLink?.let { Triple(Res.drawable.ic_call, Res.string.attach_call_link, it) },
-                onExtensions?.let { Triple(Res.drawable.ic_extension, Res.string.attach_extensions, it) },
+                onWidgets?.let { Triple(Res.drawable.ic_extension, Res.string.attach_widgets, it) },
                 Triple(
                     Res.drawable.ic_text_format,
                     if (formattingShown) Res.string.attach_formatting_hide else Res.string.attach_formatting_show,
@@ -3013,7 +3117,20 @@ private fun AttachSheet(
     }
 }
 
-/** "Alice is typing…", "Alice and Bob are typing…", "Several people are typing…". */
+/** In the composer's place in a group the user is no longer in: its messages can only be read. */
+@Composable
+private fun LeftGroupBar() {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            stringResource(Res.string.composer_left_group),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.navigationBarsPadding().fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+        )
+    }
+}
+
 /** "Editing message" above the composer, with a way to cancel. */
 @Composable
 private fun EditBar(onCancel: () -> Unit) {
@@ -3157,31 +3274,6 @@ private const val MAX_UNREAD_PAGES = 8
 
 /** Pages loaded looking for a message to show (30 messages each) before giving up. */
 private const val MAX_FOCUS_PAGES = 100
-
-/**
- * [start], [end], and [top] and [bottom] more than [base]'s top and bottom (its sides are left
- * out; [withTop] false leaves out its top too). [base] is the scaffold's padding, read here when
- * laid out rather than in composition: it follows the composer as the keyboard comes and goes,
- * and read in composition it would recompose the whole list on every frame of that.
- */
-private class ScaffoldPadding(
-    private val base: PaddingValues,
-    private val start: Dp = 0.dp,
-    private val end: Dp = 0.dp,
-    private val top: Dp = 0.dp,
-    private val bottom: Dp = 0.dp,
-    private val withTop: Boolean = true,
-) : PaddingValues {
-    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
-        if (layoutDirection == LayoutDirection.Ltr) start else end
-
-    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
-        if (layoutDirection == LayoutDirection.Ltr) end else start
-
-    override fun calculateTopPadding(): Dp = (if (withTop) base.calculateTopPadding() else 0.dp) + top
-
-    override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + bottom
-}
 
 /**
  * The tint of a selected message, or one jumped to: fades in and out, drawn (rounded) behind the

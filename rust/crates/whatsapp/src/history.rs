@@ -17,6 +17,7 @@ use whatsapp_rust::{
 };
 
 use super::{
+    comments,
     convert::{self, Incoming, is_supported_chat, media_reference},
     messages::{ImportedChat, MessageStore, NewMessage, Status, StoredReply, looks_like_number},
 };
@@ -29,6 +30,7 @@ const RECENT: i32 = 3;
 const ON_DEMAND: i32 = 6;
 
 /// Keeps a first sync of a busy account from filling the phone; older messages stay on the phone.
+/// Answers to a community's announcements have as many besides: they don't show in the chat.
 const MAX_MESSAGES_PER_CHAT: usize = 200;
 
 #[derive(Default)]
@@ -140,19 +142,17 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
     };
     let wire_chat = wire_chat.to_string();
 
-    let mut messages: Vec<NewMessage> = conversation
+    let mut infos: Vec<&wa::WebMessageInfo> = conversation
         .messages
         .iter()
         .filter_map(|m| m.message.as_option())
-        .filter_map(|info| history_message(info, &wire_chat, is_group, own_id))
         .collect();
-    messages.sort_by_key(|m| std::cmp::Reverse(m.timestamp_ms));
-    messages.truncate(MAX_MESSAGES_PER_CHAT);
+    infos.sort_by_key(|info| std::cmp::Reverse(info.message_timestamp));
+    let messages = newest_messages(&infos, &wire_chat, is_group, own_id);
     let kept: std::collections::HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
-    let expiries = conversation
-        .messages
+    let expiries = infos
         .iter()
-        .filter_map(|m| m.message.as_option())
+        .copied()
         .filter_map(expiry)
         .filter(|(id, _)| kept.contains(id.as_str()))
         .collect();
@@ -162,7 +162,10 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
         .or(conversation.last_msg_timestamp)
         .and_then(|secs| i64::try_from(secs).ok())
         .map(|secs| secs * 1000)
-        .or_else(|| messages.first().map(|m| m.timestamp_ms));
+        .or_else(|| {
+            let shown = messages.iter().find(|m| m.thread_root.is_none());
+            shown.map(|m| m.timestamp_ms)
+        });
 
     Some(ImportedChat {
         forms,
@@ -184,6 +187,36 @@ fn conversation_to_chat(conversation: &wa::Conversation, own_id: &str) -> Option
         )),
         expiries,
     })
+}
+
+/// The newest messages of `infos` (newest first), as many as are kept of a chat. The phone sends
+/// thousands for some chats: what comes after those kept isn't converted at all.
+fn newest_messages(
+    infos: &[&wa::WebMessageInfo],
+    wire_chat: &str,
+    is_group: bool,
+    own_id: &str,
+) -> Vec<NewMessage> {
+    let mut messages = Vec::new();
+    let (mut shown, mut answers) = (0, 0);
+    for info in infos {
+        if shown == MAX_MESSAGES_PER_CHAT {
+            break;
+        }
+        let Some(message) = history_message(info, wire_chat, is_group, own_id) else {
+            continue;
+        };
+        let count = if message.thread_root.is_some() {
+            &mut answers
+        } else {
+            &mut shown
+        };
+        if *count < MAX_MESSAGES_PER_CHAT {
+            *count += 1;
+            messages.push(message);
+        }
+    }
+    messages
 }
 
 /// Adds the recent messages someone shared when adding the user to `group` (a WhatsApp history
@@ -264,7 +297,11 @@ fn history_message(
     let key = info.key.as_option()?;
     let id = key.id.clone().filter(|id| !id.is_empty())?;
     let from_me = key.from_me.unwrap_or(false);
-    let message = info.message.as_option()?;
+    // An answer to an announcement, as such or with its post noted beside it.
+    let (message, thread_root) = match comments::opened(info.message.as_option()?) {
+        Some((post, answer)) => (answer, Some(post)),
+        None => (info.message.as_option()?, comments::history_root(info)),
+    };
     // Edits and deletions in history are already applied to the messages they refer to.
     let Incoming::New(body) = convert::incoming(message) else {
         return None;
@@ -314,5 +351,61 @@ fn history_message(
             chat: quote.chat.filter(|group| group != wire_chat),
         }),
         forwarded: super::message_info::forwarding_score(message),
+        thread_root: thread_root.filter(|_| is_group),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use whatsapp_rust::prelude::MessageBuilderExt as _;
+
+    use super::*;
+
+    fn info(id: &str, at: u64, post: Option<&str>) -> wa::WebMessageInfo {
+        use whatsapp_rust::prelude::MessageField;
+        let key = |id: &str| {
+            whatsapp_rust::waproto::proto!(wa::MessageKey {
+                id: Some(id.to_owned()),
+                participant: Some("15551234567@s.whatsapp.net".to_owned()),
+                ..Default::default()
+            })
+        };
+        whatsapp_rust::waproto::proto!(wa::WebMessageInfo {
+            key: MessageField::some(key(id)),
+            message: MessageField::some(wa::Message::text(id.to_owned())),
+            message_timestamp: Some(at),
+            comment_metadata: match post {
+                Some(post) => MessageField::some(whatsapp_rust::waproto::proto!(
+                    wa::CommentMetadata {
+                        comment_parent_key: MessageField::some(key(post)),
+                        ..Default::default()
+                    }
+                )),
+                None => MessageField::none(),
+            },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn keeps_the_newest_messages_and_knows_answers() {
+        const GROUP: &str = "120363000000000000@g.us";
+        let ids: Vec<String> = (0..300).map(|n| format!("m{n}")).collect();
+        let mut infos: Vec<wa::WebMessageInfo> = ids
+            .iter()
+            .zip(1000_u64..)
+            .map(|(id, at)| info(id, at, None))
+            .collect();
+        infos.push(info("answer", 5000, Some("m299")));
+        let mut newest: Vec<&wa::WebMessageInfo> = infos.iter().collect();
+        newest.sort_by_key(|info| std::cmp::Reverse(info.message_timestamp));
+
+        let messages = newest_messages(&newest, GROUP, true, "me");
+        assert_eq!(messages.len(), MAX_MESSAGES_PER_CHAT + 1);
+        assert_eq!(messages[0].id, "answer");
+        assert_eq!(messages[0].thread_root.as_deref(), Some("m299"));
+        assert_eq!(messages[1].id, "m299");
+        assert_eq!(messages[1].thread_root, None);
+        assert_eq!(messages.last().unwrap().id, "m100");
+    }
 }

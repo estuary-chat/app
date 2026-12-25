@@ -125,13 +125,14 @@ fun CoreDiagnosticsContent(
 private fun CoreCard(status: CoreStatus, deviceAbi: String) {
     SectionCard {
         ListItem(
-            headlineContent = { Text(stringResource(Res.string.core_status)) },
             supportingContent = (status as? CoreStatus.Failed)?.let { failed ->
                 { Text(failed.message, color = MaterialTheme.colorScheme.error) }
             },
             trailingContent = { StatusPill(status) },
             colors = transparentListItem(),
-        )
+        ) {
+            Text(stringResource(Res.string.core_status))
+        }
         if (status is CoreStatus.Ready) {
             val info = status.info
             RowDivider()
@@ -162,7 +163,6 @@ private fun CoreCard(status: CoreStatus, deviceAbi: String) {
 private fun PingCard(enabled: Boolean, status: PingStatus, onPing: () -> Unit) {
     SectionCard {
         ListItem(
-            headlineContent = { Text(stringResource(Res.string.ping_title)) },
             supportingContent = {
                 val text = when (status) {
                     PingStatus.Idle -> stringResource(Res.string.ping_idle,
@@ -188,7 +188,9 @@ private fun PingCard(enabled: Boolean, status: PingStatus, onPing: () -> Unit) {
                 }
             },
             colors = transparentListItem(),
-        )
+        ) {
+            Text(stringResource(Res.string.ping_title))
+        }
     }
 }
 
@@ -212,7 +214,6 @@ private fun HeartbeatCard(heartbeat: Heartbeat?) {
                         .background(dotColor, CircleShape),
                 )
             },
-            headlineContent = { Text(stringResource(Res.string.heartbeat_title)) },
             supportingContent = {
                 Text(
                     if (heartbeat == null) {
@@ -226,7 +227,9 @@ private fun HeartbeatCard(heartbeat: Heartbeat?) {
                 )
             },
             colors = transparentListItem(),
-        )
+        ) {
+            Text(stringResource(Res.string.heartbeat_title))
+        }
     }
 }
 
@@ -278,10 +281,11 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun InfoRow(label: String, value: String) {
     ListItem(
-        headlineContent = { Text(label) },
         supportingContent = { Text(value, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         colors = transparentListItem(),
-    )
+    ) {
+        Text(label)
+    }
 }
 
 @Composable

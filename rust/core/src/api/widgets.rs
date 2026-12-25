@@ -1,4 +1,4 @@
-//! Room widgets ("Extensions"): listing a Matrix room's widgets and running one for the app's
+//! Room widgets: listing a Matrix room's widgets and running one for the app's
 //! web view, which passes messages between the widget's page and [`WidgetSession`].
 
 use std::sync::Arc;
@@ -133,6 +133,12 @@ impl WidgetSession {
     /// The user pressed button `id` of the dialog this widget is shown in.
     pub fn button_clicked(&self, id: String) {
         self.run.button_clicked(id);
+    }
+
+    /// The app's looks changed while the widget is open: `theme` and `colors` as in
+    /// [`WidgetClient`].
+    pub fn theme_changed(&self, theme: String, colors: String) {
+        self.run.theme_changed(theme, colors);
     }
 }
 

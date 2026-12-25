@@ -48,8 +48,9 @@ import chat.estuary.core.SendState
 import chat.estuary.core.TimelineEvent
 import chat.estuary.ui.common.InitialsAvatar
 import chat.estuary.ui.common.formatTime
+import chat.estuary.ui.media.LoadBadge
 import chat.estuary.ui.media.ViewerItem
-import chat.estuary.ui.media.rememberMedia
+import chat.estuary.ui.media.rememberTile
 import org.jetbrains.compose.resources.stringResource
 
 // Photos and videos sent together (a WhatsApp album, or several picked at once on either network)
@@ -255,7 +256,7 @@ fun GalleryRow(
                                 val body = event.galleryMedia() ?: return@forEachIndexed
                                 val media = body.media ?: return@forEachIndexed
                                 val video = body.kind == MediaKind.VIDEO
-                                val handle = rememberMedia(accountId, media.thumbnail ?: media.source)
+                                val handle = rememberTile(accountId, media, video)
                                 val item = remember(media) {
                                     if (video) ViewerItem.Video(accountId, media) else ViewerItem.Image(accountId, media)
                                 }
@@ -278,6 +279,9 @@ fun GalleryRow(
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
+                                    // The photo itself (it has no thumbnail) can be big, or not
+                                    // downloaded by itself.
+                                    if (media.thumbnail == null) LoadBadge(handle, media)
                                     if (video) {
                                         Icon(
                                             Icons.Default.PlayArrow,

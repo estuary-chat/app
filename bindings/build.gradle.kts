@@ -90,9 +90,12 @@ val cargoWebViewReleaseBuild = tasks.register<CargoHostBuildTask>("cargoWebViewR
 // - with -Pestuary.bindingsLibrary=<file> (from the repository's root, or absolute), a core built
 //   already, e.g. the Android app's release libestuary_core.so (ci/release-build.sh), so no core
 //   is built for this computer at all. Copy it out of the build first: a task reading another's
-//   output in the same build would need to depend on it.
+//   output in the same build would need to depend on it;
+// - with -Pestuary.bindingsFrom=android, the Android app's debug core, for working on that app
+//   alone: a Rust change then builds the core once, not for this computer too.
 val desktopReleaseCore = providers.gradleProperty("estuary.desktopCore").map { it == "release" }.getOrElse(false)
 val bindingsLibrary = providers.gradleProperty("estuary.bindingsLibrary").orNull?.let { rootDir.resolve(it) }
+val androidDebugCore = providers.gradleProperty("estuary.bindingsFrom").map { it == "android" }.getOrElse(false)
 val uniffiBindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen") {
     group = "rust"
     description = "Generates the Kotlin bindings for the Rust core."
@@ -108,6 +111,13 @@ val uniffiBindgen = tasks.register<UniffiBindgenTask>("uniffiBindgen") {
         desktopReleaseCore -> {
             libraryDir.set(cargoHostReleaseBuild.flatMap { it.outputDir })
             libraryFileName.set(hostLibrary)
+        }
+        androidDebugCore -> {
+            // Named by path: :android registers its tasks for each variant, late. The folder is
+            // where the Android plugin puts that task's libraries.
+            dependsOn(":android:cargoNdkBuildDebug")
+            libraryDir.set(rootDir.resolve("android/build/generated/jniLibs/cargoNdkBuildDebug"))
+            libraryFileName.set("libestuary_core.so")
         }
         else -> {
             libraryDir.set(cargoHostBuild.flatMap { it.outputDir })

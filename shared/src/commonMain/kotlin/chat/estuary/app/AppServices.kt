@@ -15,7 +15,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import chat.estuary.calls.CallLauncher
 import chat.estuary.core.CoreHolder
 import chat.estuary.ui.whatsapp.ConnectionKeeper
+import chat.estuary.reports.Crashes
 import chat.estuary.updates.ReleaseNotes
+import chat.estuary.updates.UpdateChecks
 import chat.estuary.media.AudioPlayer
 import chat.estuary.media.VoiceRecorder
 import chat.estuary.platform.Platform
@@ -94,6 +96,12 @@ interface AppServices : AppRequests {
 
     /** This version's "What's new". */
     val releaseNotes: ReleaseNotes
+
+    /** The app's last failure, to offer a bug report for. */
+    val crashes: Crashes
+
+    /** Looking for newer versions; `null` where a store updates the app. */
+    val updates: UpdateChecks?
 
     /** Chats on their own (Android's bubbles) and their notifications. */
     val chatWindows: ChatWindows

@@ -353,7 +353,7 @@ impl WhatsAppNetwork {
             return Err(CoreError::invalid_argument("that's an invite you sent"));
         }
         // Already in it: just the group.
-        if let Some(row) = self.store.chat(&group).await? {
+        if let Some(row) = self.store.chat(&group).await?.filter(|row| !row.has_left) {
             return Ok(super::chat_summary(self.handle.id(), row));
         }
         let parse = |jid: &str| {

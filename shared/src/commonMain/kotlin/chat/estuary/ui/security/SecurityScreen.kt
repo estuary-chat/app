@@ -65,6 +65,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -80,6 +81,8 @@ data class SecurityUiState(
     val phase: VerificationPhase? = null,
     /** An identity reset waiting for the password or a browser approval. */
     val resetAuth: IdentityResetAuth? = null,
+    /** That "reset" is the account's first set-up: nothing is being replaced. */
+    val firstSetUp: Boolean = false,
 )
 
 class SecurityViewModel(
@@ -103,10 +106,16 @@ class SecurityViewModel(
                 _state.update { it.copy(error = e.userMessage()) }
             }
         }
-        // A request from another session that the user opened this screen for.
-        app.pendingVerification.value?.takeIf { it.first == accountId }?.let { (_, incoming) ->
-            app.pendingVerification.value = null
-            follow(incoming)
+        // A verification the user opened this screen for: a request from another session, or theirs
+        // to verify one that signed in.
+        viewModelScope.launch {
+            app.pendingVerification.filterNotNull().collect { pending ->
+                if (pending.first == accountId && app.pendingVerification.compareAndSet(pending, null)) {
+                    follow(pending.second)
+                    // "Start" was the answer to it (nothing happens for one asked from here).
+                    accept()
+                }
+            }
         }
     }
 
@@ -145,12 +154,20 @@ class SecurityViewModel(
 
     private var reset: IdentityReset? = null
 
-    /** Starts replacing the identity (after the user confirmed the warning). */
+    /** The new identity needs a recovery key straight away: without one, losing this device loses everything. */
+    private suspend fun newKeyAfterReset(s: MatrixSecurity) {
+        val key = s.enableRecovery()
+        _state.update { it.copy(newRecoveryKey = key) }
+    }
+
+    /** Starts replacing the identity (after the user confirmed the warning), or making the first one. */
     fun startReset() = run { s ->
+        _state.update { it.copy(firstSetUp = it.security?.verification == DeviceVerification.NO_IDENTITY) }
         val started = s.resetIdentity()
         val auth = started.auth()
         if (auth is IdentityResetAuth.Done) {
             started.close()
+            newKeyAfterReset(s)
         } else {
             reset = started
             _state.update { it.copy(resetAuth = auth) }
@@ -168,6 +185,7 @@ class SecurityViewModel(
                 r.close()
                 reset = null
                 _state.update { it.copy(resetAuth = null) }
+                newKeyAfterReset(security.await())
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e.userMessage()) }
             } finally {
@@ -218,8 +236,10 @@ class SecurityViewModel(
 
 /**
  * Verification and recovery of one Matrix account's device: verify it with the recovery key or
- * another session (emoji comparison), set up recovery, or change the recovery key. Also the way
- * to the account's sessions ([onOpenSessions]) and to exporting or importing message keys.
+ * another session (emoji comparison), set up encryption for an account that never had it, set up
+ * recovery, or change the recovery key. Also the way to the account's sessions ([onOpenSessions])
+ * and to exporting or importing message keys. [afterSignIn]: the last step of signing in, with only
+ * what makes this device ready, and "Not now".
  */
 @Composable
 fun SecurityScreen(
@@ -227,6 +247,7 @@ fun SecurityScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenSessions: () -> Unit = {},
+    afterSignIn: Boolean = false,
 ) {
     val app = LocalApp.current
     val viewModel = coreViewModel(key = "security:$accountId") { SecurityViewModel(it, accountId, app) }
@@ -240,8 +261,9 @@ fun SecurityScreen(
         phase != null -> stringResource(Res.string.security_verify_title) to null
         security == null -> stringResource(Res.string.security_title) to null
         verified -> stringResource(Res.string.security_verified_title) to stringResource(Res.string.security_verified_subtitle)
-        security.verification == DeviceVerification.UNKNOWN ->
-            stringResource(Res.string.security_title) to stringResource(Res.string.security_no_identity)
+        security.verification == DeviceVerification.UNKNOWN -> stringResource(Res.string.security_title) to null
+        security.verification == DeviceVerification.NO_IDENTITY ->
+            stringResource(Res.string.security_set_up_title) to stringResource(Res.string.security_set_up_text)
         else -> stringResource(Res.string.security_verify_title) to stringResource(Res.string.security_verify_subtitle)
     }
 
@@ -250,20 +272,37 @@ fun SecurityScreen(
         when {
             newKey != null -> NewRecoveryKey(newKey, onSaved = viewModel::keySaved)
             phase != null -> Verification(phase, viewModel)
-            state.resetAuth != null -> ResetAuth(state.resetAuth!!, state.busy, viewModel)
-            security == null -> CircularProgressIndicator()
+            state.resetAuth != null -> ResetAuth(state.resetAuth!!, state.firstSetUp, state.busy, viewModel)
             else -> {
-                if (verified) {
-                    StatusLine(ok = true, text = stringResource(Res.string.security_device_verified))
-                } else {
-                    VerifyOptions(security, state.busy, viewModel)
-                    ResetIdentityButton(state.busy, noIdentity = security.verification == DeviceVerification.UNKNOWN, viewModel)
+                when (security?.verification) {
+                    null, DeviceVerification.UNKNOWN -> {
+                        CircularProgressIndicator()
+                        Text(stringResource(Res.string.security_checking), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DeviceVerification.VERIFIED -> {
+                        // (After signing in, the title says it.)
+                        if (!afterSignIn) StatusLine(ok = true, text = stringResource(Res.string.security_device_verified))
+                        RecoverySection(security, state.busy, viewModel)
+                    }
+                    DeviceVerification.NO_IDENTITY ->
+                        BusyButton(stringResource(Res.string.security_set_up_identity), state.busy, enabled = true, onClick = viewModel::startReset)
+                    DeviceVerification.UNVERIFIED -> {
+                        VerifyOptions(security, state.busy, viewModel)
+                        ResetIdentityButton(state.busy, viewModel)
+                    }
                 }
-                RecoverySection(security, verified, state.busy, viewModel)
-                OutlinedButton(onClick = onOpenSessions, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(Res.string.matrix_sessions_title))
+                when {
+                    !afterSignIn -> {
+                        OutlinedButton(onClick = onOpenSessions, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(Res.string.matrix_sessions_title))
+                        }
+                        KeyFileSection(accountId)
+                    }
+                    verified -> Button(onClick = onBack, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Text(stringResource(Res.string.security_after_done))
+                    }
+                    else -> TextButton(onClick = onBack) { Text(stringResource(Res.string.security_not_now)) }
                 }
-                KeyFileSection(accountId)
             }
         }
         state.error?.let {
@@ -274,22 +313,22 @@ fun SecurityScreen(
 
 /** "Can't verify? Reset your identity", with a warning first. */
 @Composable
-private fun ResetIdentityButton(busy: Boolean, noIdentity: Boolean, viewModel: SecurityViewModel) {
+private fun ResetIdentityButton(busy: Boolean, viewModel: SecurityViewModel) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     TextButton(onClick = { confirming = true }, enabled = !busy) {
-        Text(stringResource(if (noIdentity) Res.string.security_set_up_identity else Res.string.security_reset_identity))
+        Text(stringResource(Res.string.security_reset_identity))
     }
     if (confirming) {
         SheetDialog(
             onDismissRequest = { confirming = false },
-            title = { Text(stringResource(if (noIdentity) Res.string.security_set_up_identity else Res.string.security_reset_title)) },
-            text = { Text(stringResource(if (noIdentity) Res.string.security_set_up_identity_text else Res.string.security_reset_text)) },
+            title = { Text(stringResource(Res.string.security_reset_title)) },
+            text = { Text(stringResource(Res.string.security_reset_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false
                     viewModel.startReset()
                 }) {
-                    Text(stringResource(if (noIdentity) Res.string.security_continue else Res.string.security_reset_confirm))
+                    Text(stringResource(Res.string.security_reset_confirm))
                 }
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(Res.string.action_cancel)) } },
@@ -299,12 +338,12 @@ private fun ResetIdentityButton(busy: Boolean, noIdentity: Boolean, viewModel: S
 
 /** The second step of a reset: the account password, or approving it in the browser. */
 @Composable
-private fun ResetAuth(auth: IdentityResetAuth, busy: Boolean, viewModel: SecurityViewModel) {
+private fun ResetAuth(auth: IdentityResetAuth, firstSetUp: Boolean, busy: Boolean, viewModel: SecurityViewModel) {
     val uriHandler = LocalUriHandler.current
     when (auth) {
         IdentityResetAuth.Password -> {
             var password by rememberSaveable { mutableStateOf("") }
-            Text(stringResource(Res.string.security_reset_password), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            Text(stringResource(if (firstSetUp) Res.string.security_set_up_password else Res.string.security_reset_password), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             PasswordField(
                 value = password,
                 onValueChange = { password = it },
@@ -313,12 +352,12 @@ private fun ResetAuth(auth: IdentityResetAuth, busy: Boolean, viewModel: Securit
                 onDone = { if (password.isNotEmpty()) viewModel.confirmReset(password) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            BusyButton(stringResource(Res.string.security_reset_confirm), busy, enabled = password.isNotEmpty()) {
+            BusyButton(stringResource(if (firstSetUp) Res.string.security_continue else Res.string.security_reset_confirm), busy, enabled = password.isNotEmpty()) {
                 viewModel.confirmReset(password)
             }
         }
         is IdentityResetAuth.Approve -> {
-            Text(stringResource(Res.string.security_reset_approve), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            Text(stringResource(if (firstSetUp) Res.string.security_set_up_approve else Res.string.security_reset_approve), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             OutlinedButton(
                 onClick = {
                     val _ = runCatching { uriHandler.openUri(auth.url) }
@@ -389,10 +428,9 @@ private fun VerifyOptions(security: SecurityState, busy: Boolean, viewModel: Sec
     }
 }
 
+/** Only on a verified device: setting up or changing recovery from another would store incomplete secrets. */
 @Composable
-private fun RecoverySection(security: SecurityState, verified: Boolean, busy: Boolean, viewModel: SecurityViewModel) {
-    // Setting up or changing recovery from an unverified device would store incomplete secrets.
-    if (!verified) return
+private fun RecoverySection(security: SecurityState, busy: Boolean, viewModel: SecurityViewModel) {
     when (security.recovery) {
         RecoveryStatus.ENABLED -> {
             StatusLine(ok = true, text = stringResource(Res.string.security_recovery_on))

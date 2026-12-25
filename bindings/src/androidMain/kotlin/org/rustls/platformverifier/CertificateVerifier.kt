@@ -356,15 +356,13 @@ internal object CertificateVerifier {
                 PKIXRevocationChecker.Option.ONLY_END_ENTITY,
             )
 
-            // Use the OCSP data `rustls` provided, if present.
+            // Use the OCSP data `rustls` provided (Estuary: always there by now, see above).
             // Its expected that the server only sends revocation data for its own leaf certificate.
             //
             // If this field is set, then Android will use it and skip any networking to
             // attempt a fetch for that certificate. Otherwise, it will attempt to fetch it from the network.
             // Ref: https://cs.android.com/android/platform/superproject/+/master:libcore/ojluni/src/main/java/sun/security/provider/certpath/RevocationChecker.java;l=694
-            ocspResponse?.let { providedResponse ->
-                revocationChecker.ocspResponses = mapOf(endEntity to providedResponse)
-            }
+            revocationChecker.ocspResponses = mapOf(endEntity to ocspResponse)
 
             // Use the custom revocation definition.
             // "Note that when a `PKIXRevocationChecker` is added to `PKIXParameters`, it clones the `PKIXRevocationChecker`;

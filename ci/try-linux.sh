@@ -22,6 +22,8 @@ checked="${2:?}"
 mkdir -p "$checked" "${3:?}"
 out="$(cd "$3" && pwd)"
 ci="$(cd "$(dirname "$0")" && pwd)"
+# The icon the packages were given: jpackage has installed Java's own instead (LinuxMenuTask).
+icons="$(cd "$packages/../../../icons" && pwd)"
 failed=0
 
 pass() {
@@ -38,11 +40,13 @@ only() { find "$packages/$1" -maxdepth 1 -name "$2" 2> /dev/null | head -n 1; }
 deb="$(only deb '*.deb')"
 if [ -n "$deb" ]; then
   mkdir -p "$out/deb"
-  if docker run --rm -v "$packages/deb:/packages:ro" -v "$ci:/ci:ro" -v "$out/deb:/out" ubuntu:24.04 bash -c '
+  if docker run --rm -v "$packages/deb:/packages:ro" -v "$ci:/ci:ro" -v "$icons:/icons:ro" -v "$out/deb:/out" ubuntu:24.04 bash -c '
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq > /out/apt-update.log 2>&1
-      apt-get install --yes /packages/*.deb xvfb curl > /out/apt-install.log 2>&1 \
+      apt-get install --yes /packages/*.deb xvfb x11-utils curl > /out/apt-install.log 2>&1 \
         || { echo "::error::apt could not install the DEB (apt-install.log)"; tail -n 30 /out/apt-install.log; exit 1; }
+      [ "$(sha256sum < /icons/estuary.png)" = "$(sha256sum < /opt/estuary/lib/Estuary.png)" ] \
+        || { echo "::error::The menu entry does not have the icon of Estuary"; exit 1; }
       Xvfb :99 -screen 0 1280x800x24 > /out/xvfb.log 2>&1 &
       DISPLAY=:99 bash /ci/try-desktop.sh /root/.local/share/estuary /out /opt/estuary/bin/Estuary || exit 1
       apt-get remove --yes estuary > /out/apt-remove.log 2>&1 \
@@ -53,10 +57,12 @@ fi
 rpm="$(only rpm '*.rpm')"
 if [ -n "$rpm" ]; then
   mkdir -p "$out/rpm"
-  if docker run --rm -v "$packages/rpm:/packages:ro" -v "$ci:/ci:ro" -v "$out/rpm:/out" fedora:44 bash -c '
+  if docker run --rm -v "$packages/rpm:/packages:ro" -v "$ci:/ci:ro" -v "$icons:/icons:ro" -v "$out/rpm:/out" fedora:44 bash -c '
       mkdir -p /etc/xdg/menus /usr/share/desktop-directories
       dnf install --assumeyes /packages/*.rpm xorg-x11-server-Xvfb curl procps-ng > /out/dnf-install.log 2>&1 \
         || { echo "::error::dnf could not install the RPM (dnf-install.log)"; tail -n 30 /out/dnf-install.log; exit 1; }
+      [ "$(sha256sum < /icons/estuary.png)" = "$(sha256sum < /opt/estuary/lib/Estuary.png)" ] \
+        || { echo "::error::The menu entry does not have the icon of Estuary"; exit 1; }
       Xvfb :99 -screen 0 1280x800x24 > /out/xvfb.log 2>&1 &
       DISPLAY=:99 bash /ci/try-desktop.sh /root/.local/share/estuary /out /opt/estuary/bin/Estuary || exit 1
       dnf remove --assumeyes estuary > /out/dnf-remove.log 2>&1 \

@@ -129,10 +129,10 @@ fun UserProfileSheet(
                 }
             }
             info?.about?.let {
-                Text(
+                MessageText(
                     it,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
+                    html = null,
+                    style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }

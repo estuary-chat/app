@@ -138,11 +138,12 @@ fun McpScreen(onBack: () -> Unit) {
 
             // Advanced: what assistants may do, and where.
             ListItem(
-                headlineContent = { Text(stringResource(Res.string.mcp_section_advanced), style = MaterialTheme.typography.titleSmall) },
                 trailingContent = { Icon(if (advanced) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.clickable { advanced = !advanced },
-            )
+            ) {
+                Text(stringResource(Res.string.mcp_section_advanced), style = MaterialTheme.typography.titleSmall)
+            }
             if (advanced) {
                 SectionTitle(stringResource(Res.string.mcp_permissions))
                 SettingsCard {
@@ -170,11 +171,12 @@ fun McpScreen(onBack: () -> Unit) {
                 AccountsSection(mcp)
                 SettingsCard {
                     ListItem(
-                        headlineContent = { Text(stringResource(Res.string.mcp_port)) },
                         supportingContent = { Text(stringResource(Res.string.mcp_port_summary, settings.port)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         modifier = Modifier.clickable { editPort = true },
-                    )
+                    ) {
+                        Text(stringResource(Res.string.mcp_port))
+                    }
                 }
             }
 
@@ -386,21 +388,23 @@ private fun ActivityRow(entry: McpActivity) {
         McpActivity.Outcome.Failed -> stringResource(Res.string.mcp_activity_failed)
     }
     ListItem(
-        headlineContent = { Text(listOfNotNull(entry.tool, entry.chat).joinToString(" · ")) },
         supportingContent = { Text(listOfNotNull(who, localDayTimeText(entry.atMs), outcome).joinToString(" · ")) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-    )
+    ) {
+        Text(listOfNotNull(entry.tool, entry.chat).joinToString(" · "))
+    }
 }
 
 @Composable
 private fun CheckRow(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
         supportingContent = if (summary.isEmpty()) null else { { Text(summary) } },
         trailingContent = { Checkbox(checked = checked, onCheckedChange = onChange) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { onChange(!checked) },
-    )
+    ) {
+        Text(title)
+    }
 }
 
 /** A command or a config to copy: [shown] (the token left out), [copied] (with it). */

@@ -97,7 +97,6 @@ class AndroidSettings(private val app: EstuaryApplication) : PlatformSettings {
         }
         if (allowed) return
         ListItem(
-            headlineContent = { Text(stringResource(Res.string.prefs_calls_full_screen)) },
             supportingContent = { Text(stringResource(Res.string.prefs_calls_full_screen_summary)) },
             modifier = Modifier.clickable {
                 val _ = runCatching {
@@ -109,7 +108,9 @@ class AndroidSettings(private val app: EstuaryApplication) : PlatformSettings {
                     )
                 }
             },
-        )
+        ) {
+            Text(stringResource(Res.string.prefs_calls_full_screen))
+        }
     }
 
     /**

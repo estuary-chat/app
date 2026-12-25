@@ -34,7 +34,7 @@ import kotlin.math.abs
 /** How long the app may be out of sight before it locks again, in seconds. */
 private val LOCK_DELAYS = listOf(0, 60, 300, 1800)
 
-/** Preferences › Privacy: "Lock after" (Android and the desktop). */
+/** Settings › Privacy: "Lock after" (Android and the desktop). */
 @Composable
 fun AppLockDelayRow(prefs: AppPrefs, store: AppPrefsStore) {
     ChoiceRow(
@@ -56,7 +56,7 @@ fun AppLockDelayRow(prefs: AppPrefs, store: AppPrefsStore) {
 }
 
 /**
- * Preferences › Privacy where the lock is a passcode of Estuary's own (the desktop): the passcode
+ * Settings › Privacy where the lock is a passcode of Estuary's own (the desktop): the passcode
  * (for the app lock and locked chats), the app lock, and when it locks again.
  */
 @Composable

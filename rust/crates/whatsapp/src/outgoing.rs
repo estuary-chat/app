@@ -90,15 +90,35 @@ impl WhatsAppNetwork {
             drop(outgoing);
             return self.forget_revoke(&chat, &id).await;
         }
-        let sent = match self.client() {
-            Ok(client) => client
-                .send(whatsapp_rust::SendRequest::new(to, message).with_options(options))
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.to_string()),
-        };
+        let sent = self
+            .put_on_wire(to, (&chat, &id), message, options)
+            .await;
+        if sent.is_ok() {
+            // Writing in a chat reads it: what that owes goes out too.
+            self.send_receipts_later();
+        }
         self.finish_send(outgoing, sent, what).await
+    }
+
+    /// Sends our stored message `(chat, id)`: `message`, or what it goes out as (see `comments`).
+    /// The error is why not, as the message keeps it.
+    async fn put_on_wire(
+        &self,
+        to: &Jid,
+        stored: (&str, &str),
+        message: wa::Message,
+        options: SendOptions,
+    ) -> Result<(), String> {
+        let client = self.client().map_err(|e| e.to_string())?;
+        let (message, options) = self
+            .as_sent(&client, to, stored, message, options)
+            .await
+            .map_err(|e| e.to_string())?;
+        client
+            .send(whatsapp_rust::SendRequest::new(to, message).with_options(options))
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     /// Records the outcome of sending our message `outgoing`: sent, or why not.

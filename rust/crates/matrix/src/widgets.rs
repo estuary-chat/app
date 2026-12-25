@@ -1,4 +1,4 @@
-//! Room widgets, shown in the app as "Extensions": web pages added to a room
+//! Room widgets: web pages added to a room
 //! (`im.vector.modular.widgets` state, or `m.widget`), which talk to the client through the widget
 //! API (postMessage between the page's frame and the app's page around it).
 //!
@@ -416,6 +416,12 @@ impl WidgetRun {
     /// The user pressed the dialog's button `id` (this widget being the dialog's).
     pub fn button_clicked(&self, id: String) {
         self.tell("button_clicked", json!({ "id": id }));
+    }
+
+    /// The app's looks changed: `theme` and `colors` as in [`WidgetClient`]. Always both, as our
+    /// widgets go back to their own colours when told of a theme without any.
+    pub fn theme_changed(&self, theme: String, colors: String) {
+        self.tell("theme_change", json!({ "name": theme, "chat.estuary.client_colors": colors }));
     }
 
     /// The capabilities the user grants (of those last asked for).
@@ -934,7 +940,7 @@ impl MatrixNetwork {
         });
         room.send_state_event_raw(LEGACY_TYPE, &id, content.clone())
             .await
-            .map_err(|e| super::room_error("add extension", e))?;
+            .map_err(|e| super::room_error("add widget", e))?;
         // Shown at once, not only when the sync brings it back.
         remember(
             &seen_key(&self.client, &room),
@@ -948,7 +954,7 @@ impl MatrixNetwork {
         let room = self.room(chat_id)?;
         room.send_state_event_raw(LEGACY_TYPE, widget_id, json!({}))
             .await
-            .map_err(|e| super::room_error("remove extension", e))?;
+            .map_err(|e| super::room_error("remove widget", e))?;
         let own = self.client.user_id().map(ToString::to_string).unwrap_or_default();
         remember(
             &seen_key(&self.client, &room),
@@ -1055,6 +1061,7 @@ impl MatrixNetwork {
             ("matrix_widget_id", widget_id.to_owned()),
             ("org.matrix.msc2873.client_id", client.client_id.clone()),
             ("org.matrix.msc2873.client_theme", client.theme.clone()),
+            ("chat.estuary.client_colors", client.colors.clone()),
             ("org.matrix.msc2873.client_language", client.language.clone()),
             ("org.matrix.msc3819.matrix_device_id", device.clone()),
             ("org.matrix.msc2873.matrix_device_id", device),

@@ -23,7 +23,7 @@
 
 
     <!-- On the chat's notification after "Open as bubble", until Android allows it to bubble. -->
-    <string name="bubble_tap_button">Tap the bubble button at the bottom left of this notification to open the chat as a bubble.</string>
+    <string name="bubble_tap_button">Tap the bubble button at the bottom right of this notification to open the chat as a bubble.</string>
 
     <!-- Notifications -->
     <string name="notification_channel_messages">Messages</string>

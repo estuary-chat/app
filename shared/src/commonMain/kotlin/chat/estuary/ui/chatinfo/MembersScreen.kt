@@ -37,6 +37,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +53,36 @@ import chat.estuary.core.MemberAction
 import chat.estuary.core.MemberState
 import chat.estuary.core.NetworkKind
 import chat.estuary.ui.common.InitialsAvatar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+
+/** The parts of the list, in the order they show. */
+private enum class MemberSection(val title: StringResource) {
+    Requests(Res.string.ci_group_requests),
+    Admins(Res.string.ci_group_admins),
+    Members(Res.string.ci_group_members),
+    Invited(Res.string.ci_group_invited),
+    Banned(Res.string.ci_group_banned),
+    ;
+
+    companion object {
+        fun of(member: ChatMember): MemberSection = when (member.state) {
+            MemberState.REQUESTED -> Requests
+            MemberState.JOINED -> if (member.role == ChatRole.MEMBER) Members else Admins
+            MemberState.INVITED -> Invited
+            MemberState.BANNED -> Banned
+        }
+    }
+}
+
+/** The [members] whose name or id has [query] in it (everyone if it's blank), by section. */
+private fun memberSections(members: List<ChatMember>, query: String): Map<MemberSection, List<ChatMember>> =
+    members
+        .filter { query.isBlank() || it.name.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true) }
+        .groupBy { MemberSection.of(it) }
 
 /** Everyone in the chat by role, with people asking to join; tap someone for what you may do. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,6 +95,12 @@ fun MembersScreen(chat: ChatRef, onBack: () -> Unit, onInvite: () -> Unit, modif
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<ChatMember?>(null) }
     val details = state.details
+    // A big room has thousands of members: searched off the main thread, once typing pauses.
+    // Those already loaded are there from the first frame, so coming back keeps the place.
+    val sections by produceState(remember { memberSections(state.members.orEmpty(), query) }, state.members, query) {
+        if (query.isNotBlank()) delay(150)
+        value = withContext(Dispatchers.Default) { memberSections(state.members.orEmpty(), query) }
+    }
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -78,9 +114,6 @@ fun MembersScreen(chat: ChatRef, onBack: () -> Unit, onInvite: () -> Unit, modif
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        val members = state.members.orEmpty().filter {
-            query.isBlank() || it.name.contains(query, ignoreCase = true) || it.userId.contains(query, ignoreCase = true)
-        }
         LazyColumn(Modifier.padding(padding)) {
             item {
                 OutlinedTextField(
@@ -92,24 +125,17 @@ fun MembersScreen(chat: ChatRef, onBack: () -> Unit, onInvite: () -> Unit, modif
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            val groups = listOf(
-                Res.string.ci_group_requests to members.filter { it.state == MemberState.REQUESTED },
-                Res.string.ci_group_admins to members.filter { it.state == MemberState.JOINED && it.role != ChatRole.MEMBER },
-                Res.string.ci_group_members to members.filter { it.state == MemberState.JOINED && it.role == ChatRole.MEMBER },
-                Res.string.ci_group_invited to members.filter { it.state == MemberState.INVITED },
-                Res.string.ci_group_banned to members.filter { it.state == MemberState.BANNED },
-            )
-            for ((title, list) in groups) {
-                if (list.isEmpty()) continue
-                item(key = "title-$title") {
+            for (section in MemberSection.entries) {
+                val list = sections[section] ?: continue
+                item(key = "title-${section.name}") {
                     Text(
-                        "${stringResource(title)} · ${list.size}",
+                        "${stringResource(section.title)} · ${list.size}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(start = 24.dp, top = 12.dp, bottom = 4.dp),
                     )
                 }
-                items(list, key = { "${title}-${it.userId}" }) { member ->
+                items(list, key = { "${section.name}-${it.userId}" }) { member ->
                     MemberRow(member, chat) { selected = member }
                 }
             }

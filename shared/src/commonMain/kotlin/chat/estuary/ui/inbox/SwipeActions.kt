@@ -32,6 +32,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import chat.estuary.app.LocalApp
 import androidx.compose.ui.unit.dp
 import chat.estuary.core.ChatSummary
 import chat.estuary.prefs.SwipeAction
@@ -66,7 +68,7 @@ fun SwipeAction.availableFor(app: AppServices, chat: ChatSummary): SwipeAction =
     if (this == SwipeAction.Call && !app.calls.canCall(chat.chat, chat.isDirect)) SwipeAction.None else this
 
 /**
- * A chat row that can be swiped like mail: past about a third of its width, letting go does
+ * A chat row that can be swiped like mail: far enough (Settings › Gestures), letting go does
  * [right] (swiped towards the end) or [left] (towards the start); the row springs back either way.
  */
 @Composable
@@ -86,7 +88,10 @@ fun SwipeActionsRow(
     // The row's width, kept as a plain value: it's read while swiping, and as state its first
     // measurement recomposed every row once more as it scrolled into view.
     val measured = remember { RowWidth() }
-    val threshold = { measured.px * 0.33f }
+    val prefs = LocalApp.current.prefs
+    val density = LocalDensity.current
+    // Read while swiping. A narrow row (a small window's list) needs no more than half its width.
+    val threshold = { minOf(with(density) { prefs.current.chatSwipeDistance.dp.toPx() }, measured.px * 0.5f) }
     Box(Modifier.fillMaxWidth().onSizeChanged { measured.px = it.width.coerceAtLeast(1) }) {
         val value = offset.value
         val action = when {
@@ -100,7 +105,7 @@ fun SwipeActionsRow(
         Box(
             Modifier
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
-                .pointerInput(left, right) {
+                .pointerInput(left, right, density) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             val end = offset.value
@@ -120,7 +125,7 @@ fun SwipeActionsRow(
                         val before = offset.value
                         val next = (before + drag).coerceIn(min, max)
                         // A tick when crossing the point where letting go acts.
-                        if ((abs(before) >= threshold()) != (abs(next) >= threshold())) {
+                        if (prefs.current.swipeVibration && (abs(before) >= threshold()) != (abs(next) >= threshold())) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         change.consume()
@@ -172,14 +177,7 @@ fun runSwipeAction(
             val _ = runCatching {
                 val core = app.core.get()
                 if (chat.isMarkedUnread || chat.unreadCount > 0u) {
-                    core.setMarkedUnread(chat.chat, false)
-                    // Reading it also sends the read receipt (both networks).
-                    val timeline = core.openTimeline(chat.chat)
-                    try {
-                        timeline.markAsRead()
-                    } finally {
-                        timeline.close()
-                    }
+                    core.markChatRead(chat.chat)
                 } else {
                     core.setMarkedUnread(chat.chat, true)
                 }

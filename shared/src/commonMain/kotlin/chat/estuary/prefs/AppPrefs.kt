@@ -88,6 +88,20 @@ enum class SwipeAction {
     Call,
 }
 
+/** Which way a message is swiped to reply to it. */
+enum class ReplySwipe { Left, Right, Off }
+
+/** What a double tap (or double click) on a message does. */
+enum class DoubleTap {
+    Nothing,
+
+    /** Replies to it. */
+    Reply,
+
+    /** Reacts with the first quick reaction. */
+    React,
+}
+
 /**
  * What the call button of a direct WhatsApp chat offers: a call in Estuary ([Voice], [Video]),
  * handing the call to the WhatsApp app, or a phone call to the number. With one, the button
@@ -138,12 +152,31 @@ data class AppPrefs(
     // --- Chats ---
     /** When the keyboard's Enter key sends (else it starts a new line). */
     val enterSends: EnterSends = EnterSends.Automatic,
-    /** Swiping a message to the left replies to it. */
-    val swipeToReply: Boolean = true,
+    /** Swiping a message this way replies to it. */
+    val replySwipe: ReplySwipe = ReplySwipe.Left,
+    /** How far a message is swiped to reply, in dp ([REPLY_SWIPE_RANGE]). */
+    val replySwipeDistance: Int = 44,
+    /** How far a chat in the list is swiped for its action, in dp ([CHAT_SWIPE_RANGE]). */
+    val chatSwipeDistance: Int = 72,
+    /** A tick when a swipe has gone far enough. */
+    val swipeVibration: Boolean = true,
+    val doubleTap: DoubleTap = DoubleTap.Nothing,
     /** Joins, leaves, name changes and other room and group events in the timeline. */
     val showRoomEvents: Boolean = true,
-    /** Messages the app can't show (unknown kinds) appear as a note; else they're left out. */
-    val showUnsupported: Boolean = true,
+    /**
+     * Matrix messages the app can't show (unknown kinds) appear as a note; else they're left out.
+     * Those that couldn't be decrypted always show.
+     */
+    val showUnsupportedMatrix: Boolean = false,
+    /** The same for WhatsApp's; those only the phone can show always show. */
+    val showUnsupportedWhatsApp: Boolean = true,
+    /** With [showUnsupportedMatrix]: not the data of widgets the user let read or send it. */
+    val hideWidgetData: Boolean = true,
+    /**
+     * Matrix: kinds of messages never shown as unsupported (what their types start with): other
+     * apps' and widgets' own data. The core goes by them too.
+     */
+    val hiddenEventTypes: List<String> = DEFAULT_HIDDEN_TYPES,
     /** A message of only a few emoji shows them large. */
     val largeEmoji: Boolean = true,
     /** A switch in the forward dialog: mark forwarded messages as forwarded (default on). */
@@ -258,7 +291,24 @@ data class AppPrefs(
     val spacesSort: SpaceSort = SpaceSort.Recent,
     /** Labels and colours the user gave accounts, by account id. */
     val accountLooks: Map<String, AccountLook> = emptyMap(),
-)
+) {
+    companion object {
+        /** [hiddenEventTypes] to begin with: the same as the core's own (`UNSHOWN_TYPES`). */
+        val DEFAULT_HIDDEN_TYPES = listOf(
+            "io.element.call.",
+            "org.matrix.msc4143.",
+            "org.matrix.msc3401.call",
+            "m.rtc.",
+            "m.call.",
+            "com.beeper.message_send_status",
+            "fi.mau.dummy.",
+            "net.nordeck.",
+            "chat.estuary.widget.",
+        )
+        val REPLY_SWIPE_RANGE = 24..96
+        val CHAT_SWIPE_RANGE = 40..160
+    }
+}
 
 /** The key of a space in [AppPrefs.spaceGrouping]. */
 fun spaceGroupingKey(accountId: String, spaceId: String) = "$accountId/$spaceId"
@@ -333,9 +383,22 @@ class AppPrefsStore(
                     bool("enter_sends", false) -> EnterSends.Always
                     else -> enterSendsWasOff
                 },
-            swipeToReply = bool("swipe_to_reply", defaults.swipeToReply),
+            replySwipe = stored.getString("reply_swipe")?.let { name -> ReplySwipe.entries.firstOrNull { it.name == name } }
+                // Before it had a direction: on or off.
+                ?: if (bool("swipe_to_reply", true)) defaults.replySwipe else ReplySwipe.Off,
+            replySwipeDistance = stored.getInt("reply_swipe_distance", defaults.replySwipeDistance)
+                .coerceIn(AppPrefs.REPLY_SWIPE_RANGE),
+            chatSwipeDistance = stored.getInt("chat_swipe_distance", defaults.chatSwipeDistance)
+                .coerceIn(AppPrefs.CHAT_SWIPE_RANGE),
+            swipeVibration = bool("swipe_vibration", defaults.swipeVibration),
+            doubleTap = stored.getString("double_tap")
+                ?.let { name -> DoubleTap.entries.firstOrNull { it.name == name } } ?: defaults.doubleTap,
             showRoomEvents = bool("show_room_events", defaults.showRoomEvents),
-            showUnsupported = bool("show_unsupported", defaults.showUnsupported),
+            showUnsupportedMatrix = bool("show_unsupported_matrix", defaults.showUnsupportedMatrix),
+            // Before it was set per network, one switch.
+            showUnsupportedWhatsApp = bool("show_unsupported_whatsapp", bool("show_unsupported", defaults.showUnsupportedWhatsApp)),
+            hideWidgetData = bool("hide_widget_data", defaults.hideWidgetData),
+            hiddenEventTypes = stored.getStringSet("hidden_event_types")?.sorted() ?: defaults.hiddenEventTypes,
             largeEmoji = bool("large_emoji", defaults.largeEmoji),
             markForwarded = bool("mark_forwarded", defaults.markForwarded),
             jumpToUnread = bool("jump_to_unread", defaults.jumpToUnread),
@@ -422,9 +485,23 @@ class AppPrefsStore(
         putString("enter_sends_mode", p.enterSends.name)
         // For versions before the three choices.
         putBoolean("enter_sends", p.enterSends == EnterSends.Always)
-        putBoolean("swipe_to_reply", p.swipeToReply)
+        putString("reply_swipe", p.replySwipe.name)
+        // For versions before it had a direction.
+        putBoolean("swipe_to_reply", p.replySwipe != ReplySwipe.Off)
+        putInt("reply_swipe_distance", p.replySwipeDistance)
+        putInt("chat_swipe_distance", p.chatSwipeDistance)
+        putBoolean("swipe_vibration", p.swipeVibration)
+        putString("double_tap", p.doubleTap.name)
         putBoolean("show_room_events", p.showRoomEvents)
-        putBoolean("show_unsupported", p.showUnsupported)
+        putBoolean("show_unsupported_matrix", p.showUnsupportedMatrix)
+        putBoolean("show_unsupported_whatsapp", p.showUnsupportedWhatsApp)
+        putBoolean("hide_widget_data", p.hideWidgetData)
+        // Only a list the user changed: who hasn't gets what a later version adds.
+        if (p.hiddenEventTypes.toSet() == defaults.hiddenEventTypes.toSet()) {
+            remove("hidden_event_types")
+        } else {
+            putStringSet("hidden_event_types", p.hiddenEventTypes.toSet())
+        }
         putBoolean("large_emoji", p.largeEmoji)
         putBoolean("mark_forwarded", p.markForwarded)
         putBoolean("jump_to_unread", p.jumpToUnread)

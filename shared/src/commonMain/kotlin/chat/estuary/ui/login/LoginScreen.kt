@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,8 +60,9 @@ fun LoginScreen(
     onSignedIn: () -> Unit = {},
     onQrLogin: (() -> Unit)? = null,
 ) {
-    val platform = LocalApp.current.platform
-    val viewModel = coreViewModel { LoginViewModel(it, platform) }
+    val app = LocalApp.current
+    val platform = app.platform
+    val viewModel = coreViewModel { LoginViewModel(it, platform, app) }
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
@@ -114,6 +117,11 @@ private fun ServerStep(state: LoginUiState, viewModel: LoginViewModel, onQrLogin
             keyboardActions = KeyboardActions(onGo = { viewModel.checkServer() }),
             modifier = Modifier.fillMaxWidth(),
         )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            SUGGESTED_SERVERS.forEach { server ->
+                SuggestionChip(onClick = { viewModel.useServer(server) }, label = { Text(server) }, enabled = !busy)
+            }
+        }
         BusyButton(
             text = stringResource(Res.string.action_continue),
             busy = busy,

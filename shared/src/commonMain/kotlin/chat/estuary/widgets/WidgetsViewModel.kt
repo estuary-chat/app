@@ -49,12 +49,12 @@ fun EstuaryCore.widgetsFlow(chat: ChatRef): Flow<List<RoomWidget>> = callbackFlo
     awaitClose { handle.cancel(); handle.close() }
 }.conflate()
 
-/** The extension open in a chat, and where it's shown. */
-data class OpenExtension(
+/** The widget open in a chat, and where it's shown. */
+data class OpenWidget(
     val widget: RoomWidget,
-    val mode: ExtensionMode,
+    val mode: WidgetMode,
     /** Where Back from full screen goes. */
-    val returnMode: ExtensionMode,
+    val returnMode: WidgetMode,
     /** `null` while it starts. */
     val page: WidgetPage? = null,
     /** Its address with the placeholders filled in (Open in browser). */
@@ -62,17 +62,19 @@ data class OpenExtension(
     val error: String? = null,
     /** Its site refuses to be shown inside other pages: offered in the browser instead. */
     val refused: Boolean = false,
+    /** Pinned, it's in the chat's top bar's place too, for more room. */
+    val coversTopBar: Boolean = false,
 )
 
-/** How a button of an extension's dialog looks (the widget API's kinds). */
+/** How a button of a widget's dialog looks (the widget API's kinds). */
 enum class DialogButtonKind { Primary, Secondary, Warning, Danger, Link }
 
-/** A button of an extension's dialog: pressing it tells the dialog's page. */
+/** A button of a widget's dialog: pressing it tells the dialog's page. */
 data class DialogButton(val id: String, val label: String, val kind: DialogButtonKind, val enabled: Boolean)
 
 /**
- * A page the open extension shows in a dialog over the chat (a modal widget: Neochoice's poll
- * form). It runs as an extension of its own ([widget], `modal_<opener's id>`, as in Element),
+ * A page the open widget shows in a dialog over the chat (a modal widget: Neochoice's poll
+ * form). It runs as a widget of its own ([widget], `modal_<opener's id>`, as in Element),
  * asking its questions as any does; [title] and [buttons] are the opener's.
  */
 data class OpenDialog(
@@ -125,78 +127,89 @@ internal fun parseDialog(opener: RoomWidget, definition: String): OpenDialog? {
     return OpenDialog(widget, title, buttons)
 }
 
-/** Something an extension (or opening one) needs the user to answer. */
-sealed interface ExtensionPrompt {
+/** Something a widget (or opening one) needs the user to answer. */
+sealed interface WidgetPrompt {
     val widget: RoomWidget
 
     /** First time: open it at all? */
-    data class Consent(override val widget: RoomWidget) : ExtensionPrompt
+    data class Consent(override val widget: RoomWidget) : WidgetPrompt
 
     /**
      * It asks for these capabilities (those that need asking); [more]: while running, on top of
      * those it has (it starts again with them if they're allowed).
      */
-    data class Capabilities(override val widget: RoomWidget, val requested: List<CapabilityInfo>, val more: Boolean = false) : ExtensionPrompt
+    data class Capabilities(override val widget: RoomWidget, val requested: List<CapabilityInfo>, val more: Boolean = false) : WidgetPrompt
 
     /** It asks to confirm who the user is (OpenID). */
-    data class Identity(override val widget: RoomWidget) : ExtensionPrompt
+    data class Identity(override val widget: RoomWidget) : WidgetPrompt
 
     /**
      * It's a widget of Element's integration manager [manager], which works only once the user is
      * signed in there (with their Matrix ID), accepting its [policies].
      */
-    data class Integration(override val widget: RoomWidget, val manager: String, val policies: List<IntegrationPolicy>) : ExtensionPrompt
+    data class Integration(override val widget: RoomWidget, val manager: String, val policies: List<IntegrationPolicy>) : WidgetPrompt
 }
 
-/** A request from elsewhere (chat info) to the chat's screen: open an extension, or show the chip again. */
-data class ExtensionRequest(val chat: ChatRef, val widgetId: String?)
+/** A request from elsewhere (chat info) to the chat's screen: open a widget, or show the chip again. */
+data class WidgetRequest(val chat: ChatRef, val widgetId: String?)
 
-/** Requests for the chat screen, taken by it when it shows ([ExtensionsViewModel.take]). */
-val extensionRequests = MutableStateFlow<ExtensionRequest?>(null)
+/** Requests for the chat screen, taken by it when it shows ([WidgetsViewModel.take]). */
+val widgetRequests = MutableStateFlow<WidgetRequest?>(null)
 
 /**
- * One chat's extensions (Matrix room widgets): the list, the chip above the messages, the one
+ * One chat's Matrix room widgets: the list, the chip above the messages, the one
  * open and its place, and the questions it asks. Kept while the chat is in the back stack, so the
- * open extension survives a trip to the chat's info.
+ * open widget survives a trip to the chat's info.
  */
-class ExtensionsViewModel(
+class WidgetsViewModel(
     private val holder: CoreHolder,
     val chat: ChatRef,
-    val prefs: ExtensionPrefs,
+    val prefs: WidgetPrefs,
 ) : ViewModel() {
 
     private val _widgets = MutableStateFlow<List<RoomWidget>>(emptyList())
 
-    /** The extensions the app lists (not Element Call's). */
+    /** The widgets the app lists (not Element Call's). */
     val widgets: StateFlow<List<RoomWidget>> = _widgets.asStateFlow()
 
     private val _chipShown = MutableStateFlow(false)
     val chipShown: StateFlow<Boolean> = _chipShown.asStateFlow()
 
-    private val _open = MutableStateFlow<OpenExtension?>(null)
-    val open: StateFlow<OpenExtension?> = _open.asStateFlow()
+    private val _open = MutableStateFlow<OpenWidget?>(null)
+    val open: StateFlow<OpenWidget?> = _open.asStateFlow()
 
-    private val _prompt = MutableStateFlow<ExtensionPrompt?>(null)
+    private val _prompt = MutableStateFlow<WidgetPrompt?>(null)
 
-    /** Capabilities allowed while an extension ran (asked for midway) and not remembered: by widget id. */
+    /** Capabilities allowed while a widget ran (asked for midway) and not remembered: by widget id. */
     private val sessionGrants = mutableMapOf<String, List<String>>()
-    val prompt: StateFlow<ExtensionPrompt?> = _prompt.asStateFlow()
+    val prompt: StateFlow<WidgetPrompt?> = _prompt.asStateFlow()
+
+    private val _dataTypes = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The types of messages the room's widgets may read or send, by the user's leave. */
+    val dataTypes: StateFlow<Set<String>> = _dataTypes.asStateFlow()
+
+    private fun typesIn(capabilities: Collection<String>): Set<String> =
+        capabilities.map(::describeCapability)
+            .filter { it.action == CapabilityAction.ReadEvents || it.action == CapabilityAction.SendEvents }
+            .mapNotNull { it.eventType }
+            .toSet()
 
     private val _canManage = MutableStateFlow(false)
 
-    /** Whether the user may add and remove the room's extensions (its power levels). */
+    /** Whether the user may add and remove the room's widgets (its power levels). */
     val canManage: StateFlow<Boolean> = _canManage.asStateFlow()
 
     private var running: Running? = null
 
     private val _dialog = MutableStateFlow<OpenDialog?>(null)
 
-    /** The open extension's dialog, while it shows one. */
+    /** The open widget's dialog, while it shows one. */
     val dialog: StateFlow<OpenDialog?> = _dialog.asStateFlow()
 
     private var dialogRun: Running? = null
 
-    /** The run of the extension [widgetId]: the open one or its dialog's. */
+    /** The run of the widget [widgetId]: the open one or its dialog's. */
     private fun runFor(widgetId: String): Running? = listOfNotNull(running, dialogRun).firstOrNull { it.widget.id == widgetId }
 
     init {
@@ -213,6 +226,7 @@ class ExtensionsViewModel(
                     holder.get().widgetsFlow(chat).collect { all ->
                         val listed = all.filter { it.kind != WidgetKind.CALL }
                         _widgets.value = listed
+                        _dataTypes.value = typesIn(listed.flatMap { prefs.granted(chat, it) + sessionGrants[it.id].orEmpty() })
                         _chipShown.value = listed.isNotEmpty() && prefs.chipShown(chat, listed)
                         val open = _open.value
                         if (open != null) {
@@ -222,7 +236,7 @@ class ExtensionsViewModel(
                         }
                     }
                 } catch (_: CoreException) {
-                    // Not a room the core has (yet): no extensions.
+                    // Not a room the core has (yet): no widgets.
                 }
             }
         }
@@ -242,7 +256,7 @@ class ExtensionsViewModel(
                     start(widget, client, openLink)
                 } else {
                     pendingStart = { start(widget, client, openLink) }
-                    _prompt.value = ExtensionPrompt.Consent(widget)
+                    _prompt.value = WidgetPrompt.Consent(widget)
                 }
             }
         }
@@ -251,7 +265,7 @@ class ExtensionsViewModel(
     private var pendingStart: (() -> Unit)? = null
 
     fun answerConsent(open: Boolean) {
-        val prompt = _prompt.value as? ExtensionPrompt.Consent ?: return
+        val prompt = _prompt.value as? WidgetPrompt.Consent ?: return
         _prompt.value = null
         val start = pendingStart
         pendingStart = null
@@ -264,13 +278,18 @@ class ExtensionsViewModel(
     private fun start(widget: RoomWidget, client: WidgetClient, openLink: (String) -> Unit) {
         close()
         val mode = prefs.mode(chat, widget.id)
-        _open.value = OpenExtension(widget, mode, returnMode = if (mode == ExtensionMode.Full) ExtensionMode.Sheet else mode)
-        val run = Running(widget, client, openLink) { listener -> holder.get().matrixOpenWidget(chat, widget.id, client, listener) }
+        _open.value = OpenWidget(
+            widget,
+            mode,
+            returnMode = if (mode == WidgetMode.Full) WidgetMode.Sheet else mode,
+            coversTopBar = prefs.coversTopBar(chat, widget.id),
+        )
+        val run = Running(widget, client, openLink) { now, listener -> holder.get().matrixOpenWidget(chat, widget.id, now, listener) }
         running = run
         run.job = viewModelScope.launch {
             try {
                 widget.integrationManager?.let { manager -> signInAt(run, widget, manager) }
-                val session = run.openSession(run.listener)
+                val session = run.openSession(run.client, run.listener)
                 if (running !== run) {
                     session.close()
                     return@launch
@@ -311,7 +330,7 @@ class ExtensionsViewModel(
     }
 
     fun answerIntegration(allowed: Boolean) {
-        val prompt = _prompt.value as? ExtensionPrompt.Integration ?: return
+        val prompt = _prompt.value as? WidgetPrompt.Integration ?: return
         _prompt.value = null
         running?.takeIf { it.widget.id == prompt.widget.id }?.integrationAnswer?.complete(allowed)
     }
@@ -333,7 +352,7 @@ class ExtensionsViewModel(
         _open.update { it?.takeIf { open -> open.widget.id == run.widget.id }?.copy(page = page, url = url, refused = false) }
     }
 
-    /** Shows the open extension's page although its site refuses frames (it may be wrong). */
+    /** Shows the open widget's page although its site refuses frames (it may be wrong). */
     fun showAnyway() {
         val run = running ?: return
         val open = _open.value ?: return
@@ -341,28 +360,38 @@ class ExtensionsViewModel(
         if (open.refused) showPage(run, url)
     }
 
-    /** Moves the open extension to [mode], remembered for it. */
-    fun setMode(mode: ExtensionMode) {
+    /** Moves the open widget to [mode], remembered for it. */
+    fun setMode(mode: WidgetMode) {
         val open = _open.value ?: return
         if (open.mode == mode) return
         prefs.setMode(chat, open.widget.id, mode)
         _open.value = open.copy(
             mode = mode,
-            returnMode = if (mode == ExtensionMode.Full) open.mode else open.returnMode,
+            returnMode = if (mode == WidgetMode.Full) open.mode else open.returnMode,
         )
+    }
+
+    /** Pinned: over the chat's top bar too, or under it; remembered for the widget. */
+    fun setCoversTopBar(covers: Boolean) {
+        val open = _open.value ?: return
+        prefs.setCoversTopBar(chat, open.widget.id, covers)
+        _open.value = open.copy(coversTopBar = covers)
     }
 
     /** Back from full screen: to where it was before. */
     fun leaveFull() {
         val open = _open.value ?: return
-        if (open.mode == ExtensionMode.Full) setMode(open.returnMode)
+        if (open.mode == WidgetMode.Full) setMode(open.returnMode)
     }
 
-    /** Starts the open extension again from its address. */
+    /** Starts the open widget again from its address. */
     fun reload() {
         val run = running ?: return
         start(run.widget, run.client, run.openLink)
     }
+
+    /** The app looks as [client] says now: the open widget and its dialog are told, if it's news to them. */
+    fun themeChanged(client: WidgetClient) = listOfNotNull(running, dialogRun).forEach { it.themeChanged(client) }
 
     fun close() {
         closeDialog(null)
@@ -370,7 +399,7 @@ class ExtensionsViewModel(
         running = null
         run?.dispose()
         _open.value = null
-        _prompt.update { if (it is ExtensionPrompt.Consent) it else null }
+        _prompt.update { if (it is WidgetPrompt.Consent) it else null }
     }
 
     /** Opens the dialog [opener] asks for ([WidgetListener.onOpenModal]): one at a time. */
@@ -378,14 +407,14 @@ class ExtensionsViewModel(
         // Element too ignores another while one is open.
         if (running !== opener || dialogRun != null) return
         val dialog = parseDialog(opener.widget, definition) ?: return
-        val run = Running(dialog.widget, opener.client, opener.openLink) { listener ->
-            holder.get().matrixOpenModalWidget(chat, opener.widget.id, definition, opener.client, listener)
+        val run = Running(dialog.widget, opener.client, opener.openLink) { now, listener ->
+            holder.get().matrixOpenModalWidget(chat, opener.widget.id, definition, now, listener)
         }
         dialogRun = run
         _dialog.value = dialog
         run.job = viewModelScope.launch {
             try {
-                val session = run.openSession(run.listener)
+                val session = run.openSession(run.client, run.listener)
                 if (dialogRun !== run) {
                     session.close()
                     return@launch
@@ -402,7 +431,7 @@ class ExtensionsViewModel(
     }
 
     /**
-     * Closes the dialog; [data] (JSON) goes to the extension that opened it (`null`: nothing, as
+     * Closes the dialog; [data] (JSON) goes to the widget that opened it (`null`: nothing, as
      * it's closing too or started over).
      */
     private fun closeDialog(data: String?) {
@@ -447,9 +476,10 @@ class ExtensionsViewModel(
      * the question was just put away (then it's asked again next time).
      */
     fun answerCapabilities(granted: List<String>, remember: Boolean = true) {
-        val prompt = _prompt.value as? ExtensionPrompt.Capabilities ?: return
+        val prompt = _prompt.value as? WidgetPrompt.Capabilities ?: return
         _prompt.value = null
         val asked = prompt.requested.map { it.capability }
+        _dataTypes.update { it + typesIn(granted) }
         if (remember) prefs.rememberGrant(chat, prompt.widget, asked, granted)
         val run = runFor(prompt.widget.id) ?: return
         if (prompt.more) {
@@ -459,7 +489,7 @@ class ExtensionsViewModel(
             viewModelScope.launch {
                 val session = runCatching { run.session.await() }.getOrNull() ?: return@launch
                 if (!run.isCurrent() || !session.grantMore(granted)) return@launch
-                // A dialog's page starts over in place (a fresh session); the extension from its address.
+                // A dialog's page starts over in place (a fresh session); the widget from its address.
                 if (run === dialogRun) run.page?.reload() else reload()
             }
             return
@@ -468,13 +498,13 @@ class ExtensionsViewModel(
     }
 
     fun answerIdentity(allowed: Boolean, remember: Boolean = true) {
-        val prompt = _prompt.value as? ExtensionPrompt.Identity ?: return
+        val prompt = _prompt.value as? WidgetPrompt.Identity ?: return
         _prompt.value = null
         if (remember) prefs.setIdentity(chat, prompt.widget, allowed)
         runFor(prompt.widget.id)?.answerIdentity(allowed)
     }
 
-    /** Forgets what the open extension was allowed and starts it again (it asks again). */
+    /** Forgets what the open widget was allowed and starts it again (it asks again). */
     fun resetPermissions() {
         val run = running ?: return
         prefs.forgetPermissions(chat, run.widget.id)
@@ -495,9 +525,9 @@ class ExtensionsViewModel(
     }
 
     /** Takes a request from chat info meant for this chat. */
-    fun take(request: ExtensionRequest, client: WidgetClient, openLink: (String) -> Unit, openExternal: (String) -> Unit) {
+    fun take(request: WidgetRequest, client: WidgetClient, openLink: (String) -> Unit, openExternal: (String) -> Unit) {
         if (request.chat != chat) return
-        extensionRequests.compareAndSet(request, null)
+        widgetRequests.compareAndSet(request, null)
         val id = request.widgetId
         if (id == null) {
             showChip()
@@ -515,17 +545,32 @@ class ExtensionsViewModel(
         close()
     }
 
-    /** One run of an extension (or its dialog's page): its core session, page and bridge. */
+    /** One run of a widget (or its dialog's page): its core session, page and bridge. */
     private inner class Running(
         val widget: RoomWidget,
-        val client: WidgetClient,
+        client: WidgetClient,
         val openLink: (String) -> Unit,
         /** Starts a core session for it. */
-        val openSession: suspend (WidgetListener) -> WidgetSession,
+        val openSession: suspend (WidgetClient, WidgetListener) -> WidgetSession,
     ) {
         var job: Job? = null
 
-        /** Whether it's still shown: the open extension or its dialog. */
+        /** What it's told about the app: as it is now, for when it starts again. */
+        var client: WidgetClient = client
+            private set
+
+        /** How the app looked when its page got its address. */
+        private val opened = client
+
+        fun themeChanged(now: WidgetClient) {
+            if (now.looksLike(client)) return
+            client = now
+            viewModelScope.launch { runCatchingSession { it.themeChanged(now.theme, now.colors) } }
+        }
+
+        private fun WidgetClient.looksLike(other: WidgetClient) = theme == other.theme && colors == other.colors
+
+        /** Whether it's still shown: the open widget or its dialog. */
         fun isCurrent() = running === this || dialogRun === this
 
         fun dispose() {
@@ -550,17 +595,19 @@ class ExtensionsViewModel(
             val next = CompletableDeferred<WidgetSession>()
             session = next
             // What the old session asked is no longer asked.
-            _prompt.update { if (it != null && it !is ExtensionPrompt.Consent && it.widget.id == widget.id) null else it }
+            _prompt.update { if (it != null && it !is WidgetPrompt.Consent && it.widget.id == widget.id) null else it }
             job?.cancel()
             job = viewModelScope.launch {
                 try {
-                    val fresh = openSession(listener)
+                    val fresh = openSession(client, listener)
                     if (!isCurrent() || session !== next) {
                         fresh.close()
                         return@launch
                     }
                     bridge.attach(fresh)
                     next.complete(fresh)
+                    // The page kept its address, and with it the looks from back then.
+                    if (!client.looksLike(opened)) fresh.themeChanged(client.theme, client.colors)
                 } catch (e: CoreException) {
                     if (dialogRun === this@Running) {
                         _dialog.update { it?.copy(error = e.userMessage()) }
@@ -577,7 +624,7 @@ class ExtensionsViewModel(
         suspend fun askIntegration(widget: RoomWidget, manager: String, policies: List<IntegrationPolicy>): Boolean {
             val answer = CompletableDeferred<Boolean>()
             integrationAnswer = answer
-            _prompt.value = ExtensionPrompt.Integration(widget, manager, policies)
+            _prompt.value = WidgetPrompt.Integration(widget, manager, policies)
             return answer.await()
         }
 
@@ -612,7 +659,7 @@ class ExtensionsViewModel(
                 if (remembered != null) {
                     grant(remembered + extra + silent)
                 } else {
-                    _prompt.value = ExtensionPrompt.Capabilities(widget, askable.map(::describeCapability))
+                    _prompt.value = WidgetPrompt.Capabilities(widget, askable.map(::describeCapability))
                 }
             }
 
@@ -620,12 +667,12 @@ class ExtensionsViewModel(
                 val has = prefs.granted(chat, widget) + sessionGrants[widget.id].orEmpty()
                 val askable = requested.filter { it != REQUIRES_CLIENT && it !in has }
                 if (askable.isEmpty()) return
-                _prompt.value = ExtensionPrompt.Capabilities(widget, askable.map(::describeCapability), more = true)
+                _prompt.value = WidgetPrompt.Capabilities(widget, askable.map(::describeCapability), more = true)
             }
 
             override fun onIdentity() {
                 when (val known = prefs.identity(chat, widget)) {
-                    null -> _prompt.value = ExtensionPrompt.Identity(widget)
+                    null -> _prompt.value = WidgetPrompt.Identity(widget)
                     else -> answerIdentity(known)
                 }
             }

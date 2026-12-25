@@ -73,6 +73,7 @@ import chat.estuary.resources.*
 import coil3.compose.AsyncImage
 import chat.estuary.core.ChatRef
 import chat.estuary.core.CoreException
+import chat.estuary.core.EstuaryCore
 import chat.estuary.core.Member
 import chat.estuary.core.Mention
 import chat.estuary.ui.timeline.MentionSuggestions
@@ -142,7 +143,7 @@ fun SendMediaDialog(
     var hd by remember { mutableStateOf(prefs.current.sendHd) }
     var editing by remember { mutableStateOf<Pair<Draft, ImageBitmap>?>(null) }
     val current = drafts.getOrNull(pager.currentPage)
-    // The caption works like the composer: Enter sends (Settings › Preferences), ↑/↓ and Enter
+    // The caption works like the composer: Enter sends (Settings › Messages), ↑/↓ and Enter
     // pick a suggestion, and with a keyboard (the desktop) it has the focus from the start.
     val enterSends = prefs.current.enterSends.sends(LocalApp.current.platform.hardwareKeyboard)
     val send = { onSend(drafts.toList(), hd) }
@@ -367,10 +368,10 @@ private fun CaptionMentionSuggestions(
  * Prepares (compresses) and sends [drafts] one by one in the app's scope, so it carries on if
  * the chat is closed. Problems show as a toast.
  */
-fun sendDrafts(app: AppServices, chat: ChatRef, drafts: List<Draft>, hd: Boolean, reply: ReplyTarget?) {
+fun sendDrafts(app: AppServices, chat: ChatRef, drafts: List<Draft>, hd: Boolean, reply: ReplyTarget?, thread: String? = null) {
     app.appScope.launch {
         val timeline = try {
-            app.core.get().openTimeline(chat)
+            app.core.get().openFor(chat, thread)
         } catch (e: CoreException) {
             toast(app, e.userMessage())
             return@launch
@@ -433,7 +434,7 @@ suspend fun keyboardImageIsPhoto(app: AppServices, uri: String): Boolean {
 
 private const val KEYBOARD_STICKER_MAX_EDGE = 1024
 
-fun sendKeyboardContent(app: AppServices, chat: ChatRef, uri: String, reply: ReplyTarget?) {
+fun sendKeyboardContent(app: AppServices, chat: ChatRef, uri: String, reply: ReplyTarget?, thread: String? = null) {
     app.appScope.launch {
         val mime = app.mediaTools.mimeType(uri) ?: "image/png"
         if (chat.network == NetworkKind.WHATS_APP && mime == "image/gif") {
@@ -460,7 +461,7 @@ fun sendKeyboardContent(app: AppServices, chat: ChatRef, uri: String, reply: Rep
             return@launch
         }
         try {
-            val timeline = app.core.get().openTimeline(chat)
+            val timeline = app.core.get().openFor(chat, thread)
             try {
                 timeline.sendMedia(upload)
             } finally {
@@ -473,10 +474,10 @@ fun sendKeyboardContent(app: AppServices, chat: ChatRef, uri: String, reply: Rep
 }
 
 /** Sends a recorded voice note. */
-fun sendVoice(app: AppServices, chat: ChatRef, recording: Recording, reply: ReplyTarget?) {
+fun sendVoice(app: AppServices, chat: ChatRef, recording: Recording, reply: ReplyTarget?, thread: String? = null) {
     app.appScope.launch {
         try {
-            val timeline = app.core.get().openTimeline(chat)
+            val timeline = app.core.get().openFor(chat, thread)
             try {
                 timeline.sendMedia(
                     MediaUpload(
@@ -498,6 +499,10 @@ fun sendVoice(app: AppServices, chat: ChatRef, recording: Recording, reply: Repl
         }
     }
 }
+
+/** Where something for [chat] goes: into the thread of the message [thread] (Matrix), or the chat. */
+private suspend fun EstuaryCore.openFor(chat: ChatRef, thread: String?) =
+    if (thread != null) openThread(chat, thread) else openTimeline(chat)
 
 private suspend fun toast(app: AppServices, message: String) = withContext(Dispatchers.Main) {
     app.platform.toast(message, long = true)

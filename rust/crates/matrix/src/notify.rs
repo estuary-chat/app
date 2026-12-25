@@ -15,9 +15,9 @@
 //! usually say not to notify reactions at all (`.m.rule.reaction`).
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use matrix_sdk::{
@@ -25,7 +25,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     notification_settings::RoomNotificationMode,
     ruma::{
-        OwnedEventId, OwnedUserId, UserId,
+        OwnedEventId, OwnedRoomId, OwnedUserId, UserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, OriginalSyncMessageLikeEvent,
             SyncMessageLikeEvent,
@@ -69,7 +69,7 @@ pub(super) async fn run(
         return;
     };
     let mut updates = event_cache.subscribe_to_room_generic_updates();
-    let now = now_ms();
+    let now = super::now_ms();
     let since = match index.notified_until().await {
         Ok(Some(ms)) => ms.max(now.saturating_sub(MAX_AGE_MS)),
         Ok(None) => now,
@@ -85,6 +85,7 @@ pub(super) async fn run(
         newest: since,
         seen: VecDeque::new(),
         seen_set: HashSet::new(),
+        handled: HashMap::new(),
     };
     let mut dirty = HashSet::new();
     loop {
@@ -92,7 +93,8 @@ pub(super) async fn run(
             Ok(update) => {
                 dirty.insert(update.room_id);
             }
-            Err(RecvError::Lagged(_)) => {}
+            // Some were missed (catching up in many rooms at once): any room may have news.
+            Err(RecvError::Lagged(_)) => super::index::all_rooms(&client, &mut dirty),
             Err(RecvError::Closed) => return,
         }
         tokio::time::sleep(BATCH_DELAY).await;
@@ -101,7 +103,7 @@ pub(super) async fn run(
                 Ok(update) => {
                     dirty.insert(update.room_id);
                 }
-                Err(TryRecvError::Lagged(_)) => {}
+                Err(TryRecvError::Lagged(_)) => super::index::all_rooms(&client, &mut dirty),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Closed) => return,
             }
@@ -139,6 +141,9 @@ struct Notifier {
     newest: u64,
     seen: VecDeque<OwnedEventId>,
     seen_set: HashSet<OwnedEventId>,
+    /// Per room, the events in memory already looked at, so each new message doesn't read all
+    /// of them again (or notify for one twice).
+    handled: HashMap<OwnedRoomId, HashSet<OwnedEventId>>,
 }
 
 impl Notifier {
@@ -173,7 +178,19 @@ impl Notifier {
         let mut candidates = Vec::new();
         let mut reactions = Vec::new();
         let mut rings = Vec::new();
+        let handled = self.handled.remove(room.room_id()).unwrap_or_default();
+        let mut looked_at = HashSet::with_capacity(handled.len());
         for event in events.iter().rev() {
+            if let Some(id) = event.event_id() {
+                if handled.contains(id) {
+                    looked_at.insert(id.to_owned());
+                    continue;
+                }
+                // One not decrypted yet is looked at again: it's decrypted in place later.
+                if !is_encrypted(event) {
+                    looked_at.insert(id.to_owned());
+                }
+            }
             if let Some(call) = call_notification(event) {
                 let ts = convert::millis(call.origin_server_ts);
                 if ts <= self.since {
@@ -199,6 +216,7 @@ impl Notifier {
                 }
             }
         }
+        self.handled.insert(room.room_id().to_owned(), looked_at);
         let mut calls = Vec::new();
         for ring in rings {
             if let Some(call) = calls::incoming_call(client, room, &self.account_id, &ring).await {
@@ -448,6 +466,16 @@ fn message(event: &TimelineEvent) -> Option<Message> {
     }
 }
 
+/// Whether `event` is (still) encrypted.
+fn is_encrypted(event: &TimelineEvent) -> bool {
+    event
+        .raw()
+        .get_field::<String>("type")
+        .ok()
+        .flatten()
+        .is_some_and(|kind| kind == "m.room.encrypted")
+}
+
 /// When the user last read the room (on any device), from their read receipts.
 async fn read_until(room: &Room, own: &UserId) -> u64 {
     let mut until = 0;
@@ -461,10 +489,4 @@ async fn read_until(room: &Room, own: &UserId) -> u64 {
         }
     }
     until
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

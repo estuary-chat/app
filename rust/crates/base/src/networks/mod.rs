@@ -175,6 +175,11 @@ pub trait Network: Send + Sync {
         Err(CoreError::unsupported("not available for this network"))
     }
 
+    /// Marks everything in a chat as read, without opening it. It counts as read at once (the
+    /// next [`Self::chats`] says so); the read receipts follow in the background, and those that
+    /// can't be sent now are kept and sent later.
+    async fn mark_chat_read(&self, chat_id: &str) -> Result<(), CoreError>;
+
     /// Names from the phone's contacts (see `Core::set_phonebook`).
     async fn set_phonebook(
         &self,
@@ -361,12 +366,12 @@ pub trait Network: Send + Sync {
     }
 
     /// Has the network's server push to this device at `target` (`None`: not at all), replacing
-    /// earlier registrations of the app ids in `app_ids` (another token, or the other kind of
-    /// push). Networks without push do nothing.
+    /// the addresses it registered before (`replaces`: another id, or the other kind of push).
+    /// The account's other devices keep theirs. Networks without push do nothing.
     async fn set_push(
         &self,
         _target: Option<crate::api::types::PushTarget>,
-        _app_ids: Vec<String>,
+        _replaces: Vec<String>,
     ) -> Result<(), CoreError> {
         Ok(())
     }
@@ -429,7 +434,7 @@ pub trait Network: Send + Sync {
 
     async fn open_timeline(&self, chat_id: &str) -> Result<Arc<dyn NetworkTimeline>, CoreError>;
 
-    /// A thread's own timeline (Matrix).
+    /// A thread's own timeline (Matrix; the replies to a WhatsApp announcement).
     async fn open_thread(
         &self,
         _chat_id: &str,

@@ -18,10 +18,11 @@ import org.unifiedpush.android.connector.data.PushMessage
 class FirebasePushService : FirebaseMessagingService() {
     private val app get() = application as EstuaryApplication
 
-    override fun onNewToken(token: String) = Push.onNewFirebaseToken(app, token)
+    override fun onRegistered(installationId: String) = Push.onFirebaseRegistered(app, installationId)
 
     override fun onMessageReceived(message: RemoteMessage) {
-        runBlocking { Push.awaitDelivery(app, message.data["event_id"]) }
+        Push.logArrival("Firebase")
+        runBlocking { Push.awaitDelivery(app, message.data["event_id"]?.takeIf { it.isNotEmpty() }) }
     }
 }
 
@@ -32,6 +33,7 @@ class UnifiedPushService : PushService() {
     override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) = Push.onNewEndpoint(app, endpoint.url)
 
     override fun onMessage(message: PushMessage, instance: String) {
+        Push.logArrival("UnifiedPush")
         // The Matrix push as the homeserver sent it: {"notification": {"event_id": …, …}}.
         val eventId = runCatching {
             JSONObject(message.content.decodeToString()).optJSONObject("notification")?.optString("event_id")

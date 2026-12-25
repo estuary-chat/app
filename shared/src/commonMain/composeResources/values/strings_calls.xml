@@ -32,7 +32,7 @@
     <string name="full_screen_calls_allow">Allow</string>
     <string name="full_screen_calls_later">Not now</string>
     <string name="call_log_call_back">Call back</string>
-    <!-- Preferences › Calls. -->
+    <!-- Settings › Calls. -->
     <string name="prefs_matrix_calls">Matrix calls</string>
     <string name="prefs_matrix_calls_summary">Voice and video calls in Matrix rooms, with Element X and Element Call users, and ringing for calls to you. Uses the call server your homeserver names; end-to-end encrypted in encrypted rooms</string>
     <string name="prefs_section_calls">Calls</string>
@@ -127,7 +127,7 @@
     <string name="call_link_join_title">Join WhatsApp call?</string>
     <string name="call_link_join_voice">Someone shared a link to a WhatsApp voice call. Whoever made it may need to let you in first.</string>
     <string name="call_link_join_video">Someone shared a link to a WhatsApp video call. Whoever made it may need to let you in first. Your camera starts off.</string>
-    <string name="call_link_calls_off">WhatsApp calls in Estuary are off (Settings › Preferences › Calls), so this link opens in WhatsApp.</string>
+    <string name="call_link_calls_off">WhatsApp calls in Estuary are off (Settings › Calls), so this link opens in WhatsApp.</string>
     <string name="call_link_open">Open in WhatsApp</string>
     <!-- The call screen's title for a call joined by link. -->
     <string name="call_link_name">WhatsApp call</string>

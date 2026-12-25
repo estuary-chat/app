@@ -12,7 +12,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import chat.estuary.core.MatrixVerification
+import chat.estuary.core.VerificationPhase
+import chat.estuary.core.phaseFlow
 import chat.estuary.core.verificationRequests
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -29,12 +33,23 @@ fun IncomingVerificationPrompt(onOpen: (accountId: String, otherUserId: String?)
     }
     val current = request ?: return
     val other = remember(current) { current.second.otherUserId() }
+    val device = remember(current) { current.second.askingDevice() }
+    // Answered on another device, taken back or timed out: nothing to ask any more.
+    LaunchedEffect(current) {
+        current.second.phaseFlow().first { it is VerificationPhase.Done || it is VerificationPhase.Cancelled }
+        if (request === current) request = null
+        current.second.close()
+    }
     SheetDialog(
         onDismissRequest = {},
         title = { Text(stringResource(Res.string.security_request_title)) },
         text = {
             Text(
-                if (other == null) stringResource(Res.string.security_request_body) else stringResource(Res.string.matrix_request_user_body, other),
+                when {
+                    other != null -> stringResource(Res.string.matrix_request_user_body, other)
+                    device != null -> stringResource(Res.string.security_request_device, device)
+                    else -> stringResource(Res.string.security_request_body)
+                },
             )
         },
         confirmButton = {
@@ -47,7 +62,11 @@ fun IncomingVerificationPrompt(onOpen: (accountId: String, otherUserId: String?)
         dismissButton = {
             TextButton(onClick = {
                 request = null
-                current.second.close()
+                app.appScope.launch {
+                    // So the other side doesn't keep waiting.
+                    val _ = runCatching { current.second.cancel() }
+                    current.second.close()
+                }
             }) { Text(stringResource(Res.string.action_cancel)) }
         },
     )

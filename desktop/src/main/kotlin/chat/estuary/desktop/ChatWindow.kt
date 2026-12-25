@@ -7,10 +7,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.key.Key
@@ -26,7 +22,8 @@ import chat.estuary.notifications.ChatTarget
 import chat.estuary.platform.ToastHost
 import chat.estuary.privacy.PasscodeLockHost
 import chat.estuary.ui.theme.EstuaryTheme
-import chat.estuary.ui.timeline.TimelineScreen
+import chat.estuary.ui.timeline.StandaloneChat
+import chat.estuary.ui.timeline.rememberStandaloneChatState
 
 /**
  * One chat in a window of its own, beside Estuary's (the chat's top bar opens it). Its threads
@@ -34,27 +31,21 @@ import chat.estuary.ui.timeline.TimelineScreen
  */
 @Composable
 internal fun ChatWindow(app: DesktopApp, target: ChatTarget, icon: Painter, onClose: () -> Unit) {
-    // The thread shown, by its first message.
-    var thread by remember { mutableStateOf<String?>(null) }
+    val chat = rememberStandaloneChatState()
     Window(
         onCloseRequest = onClose,
         state = rememberWindowState(size = DpSize(520.dp, 760.dp)),
         title = target.name,
         icon = icon,
         onPreviewKeyEvent = { event ->
-            if (thread != null && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                thread = null
-                true
-            } else {
-                false
-            }
+            event.type == KeyEventType.KeyDown && event.key == Key.Escape && chat.back()
         },
     ) {
         window.minimumSize = java.awt.Dimension(360, 480)
         // Asked for again: forward.
         LaunchedEffect(target.chat) {
-            app.platform.chatWindowToFront.collect { chat ->
-                if (chat == target.chat) window.run { if (isMinimized()) restore(); toFront() }
+            app.platform.chatWindowToFront.collect { asked ->
+                if (asked == target.chat) window.run { if (isMinimized()) restore(); toFront() }
             }
         }
         CompositionLocalProvider(LocalApp provides app, LocalWidgetWindow provides window) {
@@ -63,24 +54,7 @@ internal fun ChatWindow(app: DesktopApp, target: ChatTarget, icon: Painter, onCl
                 ToastHost(app.platform.toasts) {
                     PasscodeLockHost(app.appLock) {
                         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                            val root = thread
-                            if (root == null) {
-                                TimelineScreen(
-                                    chat = target.chat,
-                                    name = target.name,
-                                    isDirect = target.isDirect,
-                                    onBack = null,
-                                    onOpenThread = { thread = it },
-                                )
-                            } else {
-                                TimelineScreen(
-                                    chat = target.chat,
-                                    name = target.name,
-                                    isDirect = false,
-                                    onBack = { thread = null },
-                                    threadRoot = root,
-                                )
-                            }
+                            StandaloneChat(target, chat)
                         }
                     }
                 }

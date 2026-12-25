@@ -44,12 +44,14 @@ internal fun MessageHoverBar(
     onReply: () -> Unit,
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Reactions can be sent (not to a group the user left). */
+    canReact: Boolean = true,
 ) {
     val emojiPrefsStore = LocalApp.current.preferences("emoji")
     val emojiPrefs = remember { EmojiPrefs(emojiPrefsStore) }
     val quick = remember { emojiPrefs.quickReactions().take(3) }
     // Only a message that reached the server takes reactions.
-    val sent = event.eventId != null
+    val sent = event.eventId != null && canReact
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,

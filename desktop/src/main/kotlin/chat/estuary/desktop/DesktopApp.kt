@@ -23,19 +23,21 @@ import chat.estuary.privacy.ChatLock
 import chat.estuary.privacy.PasscodeLock
 import chat.estuary.scheduled.ScheduledMessages
 import chat.estuary.scheduled.TimerWakeups
+import chat.estuary.reports.Crashes
+import chat.estuary.updates.UpdateChecks
 import chat.estuary.ui.timeline.Drafts
 import chat.estuary.ui.timeline.PollDrafts
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import chat.estuary.core.InboxQuery
 import chat.estuary.core.inboxFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import chat.estuary.prefs.AppPrefs
 import chat.estuary.prefs.AppPrefsStore
 import chat.estuary.prefs.PropertiesFileStore
@@ -52,11 +54,14 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
 
     private fun store(name: String) = stores.getOrPut(name) { PropertiesFileStore(DesktopPaths.dataDir.resolve("$name.properties")) }
 
+    /** Puts every settings change made so far in the files (they're written in the background). */
+    fun flushStores() = stores.values.forEach { it.flush() }
+
     override val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // With a keyboard always there, Enter sends (Shift+Enter: a new line), as desktop chat apps do.
     // The stores have Android's names: a backup's settings carry over either way.
     // Before the core: it starts straight away and reads them.
-    override val prefs = AppPrefsStore(store("app_prefs"), AppPrefs(), enterSendsWasOff = chat.estuary.prefs.EnterSends.Never)
+    override val prefs = AppPrefsStore(store("app_prefs"), AppPrefs(doubleTap = chat.estuary.prefs.DoubleTap.Reply), enterSendsWasOff = chat.estuary.prefs.EnterSends.Never)
     override val core: CoreRuntime = desktopCore(appScope) { prefs.prefs }
     override val appearance = AppearanceStore(store("appearance"))
     override val platform = DesktopPlatform(appScope, DesktopPaths.dataDir, DesktopPaths.cacheDir)
@@ -85,6 +90,11 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
     override val connectionKeeper = AlwaysConnected
 
     override val releaseNotes = DesktopReleaseNotes
+
+    override val crashes = Crashes(DesktopPaths.dataDir.resolve("last-crash.txt"))
+
+    // Not in the app from the Microsoft Store, which updates it.
+    override val updates = if (WindowsPackage.family == null) UpdateChecks(store(UpdateChecks.STORE), appVersion, core) else null
 
     override val audioPlayer = DesktopAudioPlayer(appScope, store("voice_player"))
 
@@ -115,14 +125,15 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
     /**
      * The unread chats and messages for the taskbar icon's count (TaskbarBadge.kt): chats with
      * unread messages, marked unread or invitations, muted and archived (low-priority) ones left
-     * out. Followed while the app runs.
+     * out. Collected only while the count shows: each change of the inbox reads every unread chat.
      */
-    val unreadTotals: StateFlow<UnreadTotals> = flow {
+    val unreadTotals: Flow<UnreadTotals> = flow {
         emitAll(core.get().inboxFlow(InboxQuery(unreadOnly = true), limit = Int.MAX_VALUE))
     }
         .map { page -> UnreadTotals.of(page.chats) }
         .catch { emit(UnreadTotals()) }
-        .stateIn(appScope, SharingStarted.Eagerly, UnreadTotals())
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
 
     private val messageNotifier =
         MessageNotifier(core, notifications, visibleChats, prefs, isLocked = { chatLock.isLocked(it) })
@@ -139,6 +150,9 @@ internal class DesktopApp : AppServices, AppRequests by AppRequestsState() {
     override val mcp = DesktopMcpHost(this)
 
     init {
+        // However the app ends (the window, the tray, a restart, signing out of the computer): what
+        // was changed last, like the draft the composer saves as it closes, is kept.
+        Runtime.getRuntime().addShutdownHook(Thread { flushStores() })
         messageNotifier.start(appScope)
         ringer.start()
         scheduled.rearm()

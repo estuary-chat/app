@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Notices over the chat list (ui/notices) -->
+    <string name="notice_later">Later</string>
+    <string name="notice_verify">This device isn't verified, so some encrypted messages can't be read here.</string>
+    <string name="notice_verify_account">This device isn't verified for %1$s, so some encrypted messages can't be read here.</string>
+    <string name="notice_verify_action">Verify</string>
+    <string name="notice_new_device">New sign-in to %2$s: “%1$s”. Was this you?</string>
+    <string name="notice_new_device_no">No, sign it out</string>
+    <string name="notice_new_device_yes">Yes, verify it</string>
+
+    <!-- Newer versions (ui/updates/UpdateUi.kt) -->
+    <string name="update_available">Estuary %1$s is out</string>
+    <string name="update_available_text">Download it from Estuary's site and install it over this version. Your chats and settings stay.</string>
+    <string name="update_download">Download</string>
+    <string name="update_ask_title">Check for new versions?</string>
+    <string name="update_ask_text">Once a day, Estuary can ask GitHub whether a newer version is out and tell you above your chats. GitHub sees your IP address, as any website does, and nothing about you or your chats. You can change this in Settings › About.</string>
+    <string name="update_ask_yes">Check daily</string>
+    <string name="update_ask_no">No thanks</string>
+    <string name="update_setting">Check for new versions</string>
+    <string name="update_setting_summary">Asks GitHub once a day and tells you above your chats</string>
+    <string name="update_check_now">Check now</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_none">This is the newest version</string>
+    <string name="update_failed">Couldn't check: %1$s</string>
+
+    <!-- Offered after a crash -->
+    <string name="crash_title">Estuary stopped unexpectedly</string>
+    <string name="crash_text">That was last time you used it. Would you like to report it? You see everything first, and nothing is sent until you send it.</string>
+    <string name="crash_yes">Report it</string>
+    <string name="crash_no">No thanks</string>
+
+    <!-- Settings › About › Report a problem (ui/reports) -->
+    <string name="report_title">Report a problem</string>
+    <string name="report_summary">Something that doesn't work, an idea, or a security problem</string>
+    <string name="report_kind_problem">Problem</string>
+    <string name="report_kind_idea">Idea</string>
+    <string name="report_kind_security">Security</string>
+    <string name="report_crash_title">Estuary stopped unexpectedly</string>
+    <string name="report_field_title">In a few words</string>
+    <string name="report_field_text">Details</string>
+    <string name="report_hint_problem">What you did, what happened, and what you expected instead</string>
+    <string name="report_hint_idea">What you'd like to do, and what's in the way today</string>
+    <string name="report_hint_security">What could go wrong, and how to see it. This goes only to Estuary's developer.</string>
+    <string name="report_included">Added below your text: %1$s</string>
+    <string name="report_included_crash">Also added: where in the app it stopped</string>
+    <string name="report_public">GitHub issues are public, and you need a GitHub account. Leave out names, numbers and messages. You can check it all before you post it.</string>
+    <string name="report_open_github">Continue on GitHub</string>
+    <string name="report_email">Write an email</string>
+    <string name="report_email_copied">No email app found. The address is copied: %1$s</string>
+    <string name="report_matrix">Write on Matrix</string>
+    <string name="report_matrix_summary">Opens a chat with %1$s with your text in the message box, for you to send</string>
+    <string name="report_log">Save the log</string>
+    <string name="report_log_summary">A file with what Estuary did lately. It isn't added by itself: attach it if you like.</string>
+    <string name="report_log_text">Names, numbers, addresses and IDs are replaced with labels such as [person 1]. Look it over before you share it.</string>
+    <string name="report_log_empty">The log is empty.</string>
+    <string name="report_log_save">Save</string>
+    <string name="report_log_saved">Log saved</string>
+
+    <!-- Verifying a new sign-in -->
+    <string name="security_not_now">Not now</string>
+    <string name="security_checking">Checking your account…</string>
+    <string name="security_after_done">Done</string>
+    <string name="security_set_up_title">Protect your messages</string>
+    <string name="security_set_up_text">Your account doesn't have encryption set up yet. Estuary makes the keys for it and gives you a recovery key. With that key you can read your messages on a new device, and people can tell it's really you.</string>
+    <string name="security_request_device">“%1$s” wants to verify with this device. Continue only if that's you.</string>
+    <string name="matrix_session_verify">Verify</string>
+
+    <!-- Why a message can't be read -->
+    <string name="content_utd_before_joining">Sent before you joined</string>
+    <string name="content_utd_needs_verification">Verify this device to read this message</string>
+    <string name="content_utd_no_backup">Can't be read here: it was sent before you signed in, and there's no key backup</string>
+    <string name="content_utd_only_verified">The sender shares messages only with verified devices. Verify this one to read them.</string>
+    <string name="content_utd_not_shared">The sender didn't share this message with this device</string>
+    <string name="content_utd_sender_changed">Hidden: the sender's identity changed since you verified them</string>
+    <string name="content_utd_sender_unverified">Hidden: sent from a device its owner hasn't verified</string>
+    <string name="content_utd_malformed">This message is damaged and can't be read</string>
+</resources>

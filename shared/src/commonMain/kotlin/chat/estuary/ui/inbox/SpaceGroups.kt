@@ -60,7 +60,7 @@ import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 
 // A space's (Matrix) or community's (WhatsApp) chats under one row in the Chats list, like
-// WhatsApp communities (Settings › Preferences › Chats, or per space from its menu or a long
+// WhatsApp communities (Settings › Chat list, or per space from its menu or a long
 // press on one of its chats). The row opens the space's screen, which lists them.
 
 /** Spaces and communities are rounded squares, as in the Spaces tab. */

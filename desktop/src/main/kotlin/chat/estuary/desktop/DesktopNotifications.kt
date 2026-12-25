@@ -136,7 +136,7 @@ internal class DesktopNotifications(
         unread.update { chats -> chats.filter { it.chat != target.chat } + target }
         if (muted()) return
         scope.launch {
-            // Settings › Preferences › Hide message text: who wrote, not what.
+            // Settings › Notifications › Hide message text: who wrote, not what.
             val text = if (prefs.current.hideNotificationText) {
                 line.hiddenText ?: getString(Res.string.prefs_notification_hidden_text)
             } else {

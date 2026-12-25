@@ -10,7 +10,8 @@
 # for the try), and then:
 # - the server must answer within 3 minutes: initialize, the tools, and list_accounts, which goes
 #   through the Rust core (so the app and its core both started);
-# - the app must still be running a minute after it started (the window came up and stayed).
+# - the app must still be running a minute after it started (the window came up and stayed);
+# - where there's xwininfo, its window must have the name the menu entry gives for it.
 # The app's output and the core's log are left in the output folder. Exits 1 if anything fails.
 set -uo pipefail
 
@@ -78,5 +79,10 @@ echo "MCP answered: the app and its core work"
 while [ $((SECONDS - start)) -lt 60 ]; do sleep 1; done
 kill -0 "$pid" 2> /dev/null || { wait "$pid"; fail "Estuary exited within a minute (status $?)"; }
 echo "Estuary is running after $((SECONDS - start)) s"
+# Docks on Linux find the icon by the windows' name, which the menu entry gives (LinuxMenuTask).
+if command -v xwininfo > /dev/null; then
+  xwininfo -root -tree > "$out/windows.txt" 2>&1
+  grep -q '"Estuary": ("chat-estuary-desktop-MainKt"' "$out/windows.txt" || fail "The window isn't named as the menu entry says (windows.txt)"
+fi
 stop
 logs

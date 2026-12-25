@@ -1,6 +1,8 @@
 package chat.estuary.app
 
 import chat.estuary.core.ChatRef
+import chat.estuary.core.CoreState
+import chat.estuary.core.NetworkKind
 import chat.estuary.core.MatrixVerification
 import chat.estuary.notifications.ChatTarget
 import chat.estuary.share.SharePayload
@@ -22,6 +24,12 @@ import kotlinx.coroutines.flow.update
 interface AppRequests {
     /** A verification request from another Matrix session the user chose to open: (account id, request). */
     val pendingVerification: MutableStateFlow<Pair<String, MatrixVerification>?>
+
+    /**
+     * A sign-in to Matrix is under way, from these accounts: the one that joins them
+     * ([takeNewMatrixAccount]) is asked to verify this device. `null` when none is.
+     */
+    val matrixAccountsBefore: MutableStateFlow<Set<String>?>
 
     /** A message to scroll to once its chat opens (a search result): (chat, event id). */
     val pendingFocus: MutableStateFlow<Pair<ChatRef, String>?>
@@ -78,6 +86,8 @@ class AppRequestsState : AppRequests {
 
     override val pendingVerification = MutableStateFlow<Pair<String, MatrixVerification>?>(null)
 
+    override val matrixAccountsBefore = MutableStateFlow<Set<String>?>(null)
+
     override val pendingFocus = MutableStateFlow<Pair<ChatRef, String>?>(null)
 
     private val _visibleChats = MutableStateFlow<Set<ChatRef>>(emptySet())
@@ -118,4 +128,15 @@ class AppRequestsState : AppRequests {
     override fun putPrivateReply(chat: ChatRef, reply: PrivateReply) = privateReplies.update { it + (chat to reply) }
 
     override fun takePrivateReply(chat: ChatRef): PrivateReply? = privateReplies.getAndUpdate { it - chat }[chat]
+}
+
+/** The Matrix accounts among [this]. */
+fun CoreState.matrixAccountIds(): Set<String> =
+    (this as? CoreState.Running)?.accounts.orEmpty().filter { it.network == NetworkKind.MATRIX }.mapTo(HashSet()) { it.id }
+
+/** The Matrix account the user has just signed in to here, once (see [AppRequests.matrixAccountsBefore]). */
+fun AppRequests.takeNewMatrixAccount(state: CoreState): String? {
+    val before = matrixAccountsBefore.value ?: return null
+    val added = (state.matrixAccountIds() - before).firstOrNull() ?: return null
+    return added.takeIf { matrixAccountsBefore.compareAndSet(before, null) }
 }

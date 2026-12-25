@@ -9,14 +9,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,7 +38,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.estuary.resources.Res
@@ -83,11 +84,14 @@ fun PasscodeLockHost(lock: PasscodeLock, content: @Composable () -> Unit) {
     }
 }
 
-/** A passcode field: hidden characters, focused at once, Enter to [onDone]. */
+/**
+ * A passcode field: hidden characters, Enter to [onDone]; [focus]: focused at once. [onEdit] is
+ * called when the user changes it (not when the code does).
+ */
 @Composable
 fun PasscodeField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
+    onEdit: () -> Unit,
     label: String,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
@@ -95,16 +99,16 @@ fun PasscodeField(
     focus: Boolean = false,
 ) {
     val requester = remember { FocusRequester() }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+    OutlinedSecureTextField(
+        state = state,
         label = { Text(label) },
-        singleLine = true,
         isError = error != null,
         supportingText = error?.let { { Text(it) } },
-        visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        inputTransformation = { onEdit() },
+        // Nothing of it shows, not even the last character typed.
+        textObfuscationMode = TextObfuscationMode.Hidden,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        onKeyboardAction = { onDone() },
         modifier = modifier.fillMaxWidth().focusRequester(requester),
     )
     if (focus) LaunchedEffect(Unit) { requester.requestFocus() }
@@ -122,15 +126,15 @@ private fun verdictText(verdict: PasscodeLock.Verdict?): String? = when (verdict
 private fun PasscodeLockScreen(lock: PasscodeLock) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    var passcode by remember { mutableStateOf("") }
+    val passcode = remember { TextFieldState() }
     var verdict by remember { mutableStateOf<PasscodeLock.Verdict?>(null) }
     var busy by remember { mutableStateOf(false) }
     val unlock = {
-        if (!busy && passcode.isNotEmpty()) {
+        if (!busy && passcode.text.isNotEmpty()) {
             busy = true
             scope.launch {
-                verdict = lock.unlock(passcode)
-                if (verdict != PasscodeLock.Verdict.Right) passcode = ""
+                verdict = lock.unlock(passcode.text.toString())
+                if (verdict != PasscodeLock.Verdict.Right) passcode.clearText()
                 busy = false
             }
         }
@@ -157,11 +161,8 @@ private fun PasscodeLockScreen(lock: PasscodeLock) {
             )
             Spacer(Modifier.height(24.dp))
             PasscodeField(
-                value = passcode,
-                onValueChange = {
-                    passcode = it
-                    verdict = null
-                },
+                state = passcode,
+                onEdit = { verdict = null },
                 label = stringResource(Res.string.passcode_label),
                 onDone = unlock,
                 error = verdictText(verdict),
@@ -169,7 +170,7 @@ private fun PasscodeLockScreen(lock: PasscodeLock) {
                 modifier = Modifier.widthIn(max = 320.dp),
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = unlock, enabled = !busy && passcode.isNotEmpty()) { Text(stringResource(Res.string.app_lock_unlock)) }
+            Button(onClick = unlock, enabled = !busy && passcode.text.isNotEmpty()) { Text(stringResource(Res.string.app_lock_unlock)) }
         }
     }
 }
@@ -178,20 +179,20 @@ private fun PasscodeLockScreen(lock: PasscodeLock) {
 @Composable
 fun PasscodePrompt(lock: PasscodeLock, title: String, onResult: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
-    var passcode by remember { mutableStateOf("") }
+    val passcode = remember { TextFieldState() }
     var verdict by remember { mutableStateOf<PasscodeLock.Verdict?>(null) }
     var busy by remember { mutableStateOf(false) }
     val confirm = {
-        if (!busy && passcode.isNotEmpty()) {
+        if (!busy && passcode.text.isNotEmpty()) {
             busy = true
             scope.launch {
-                val result = lock.verify(passcode)
+                val result = lock.verify(passcode.text.toString())
                 busy = false
                 if (result == PasscodeLock.Verdict.Right) {
                     onResult(true)
                 } else {
                     verdict = result
-                    passcode = ""
+                    passcode.clearText()
                 }
             }
         }
@@ -201,18 +202,15 @@ fun PasscodePrompt(lock: PasscodeLock, title: String, onResult: (Boolean) -> Uni
         title = { Text(title) },
         text = {
             PasscodeField(
-                value = passcode,
-                onValueChange = {
-                    passcode = it
-                    verdict = null
-                },
+                state = passcode,
+                onEdit = { verdict = null },
                 label = stringResource(Res.string.passcode_label),
                 onDone = confirm,
                 error = verdictText(verdict),
                 focus = true,
             )
         },
-        confirmButton = { TextButton(onClick = confirm, enabled = !busy && passcode.isNotEmpty()) { Text(stringResource(Res.string.app_lock_unlock)) } },
+        confirmButton = { TextButton(onClick = confirm, enabled = !busy && passcode.text.isNotEmpty()) { Text(stringResource(Res.string.app_lock_unlock)) } },
         dismissButton = { TextButton(onClick = { onResult(false) }) { Text(stringResource(Res.string.action_cancel)) } },
     )
 }
@@ -224,9 +222,9 @@ fun PasscodePrompt(lock: PasscodeLock, title: String, onResult: (Boolean) -> Uni
 @Composable
 fun SetPasscodeDialog(lock: PasscodeLock, change: Boolean, onDone: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
-    var current by remember { mutableStateOf("") }
-    var first by remember { mutableStateOf("") }
-    var second by remember { mutableStateOf("") }
+    val current = remember { TextFieldState() }
+    val first = remember { TextFieldState() }
+    val second = remember { TextFieldState() }
     var currentVerdict by remember { mutableStateOf<PasscodeLock.Verdict?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -236,23 +234,23 @@ fun SetPasscodeDialog(lock: PasscodeLock, change: Boolean, onDone: (Boolean) -> 
     val save = save@{
         if (busy) return@save
         error = when {
-            first.length < PasscodeLock.MIN_LENGTH -> tooShort
-            first != second -> mismatch
+            first.text.length < PasscodeLock.MIN_LENGTH -> tooShort
+            first.text.toString() != second.text.toString() -> mismatch
             else -> null
         }
-        if (error != null || (change && current.isEmpty())) return@save
+        if (error != null || (change && current.text.isEmpty())) return@save
         busy = true
         scope.launch {
             if (change) {
-                val verdict = lock.verify(current)
+                val verdict = lock.verify(current.text.toString())
                 if (verdict != PasscodeLock.Verdict.Right) {
                     currentVerdict = verdict
-                    current = ""
+                    current.clearText()
                     busy = false
                     return@launch
                 }
             }
-            lock.setPasscode(first)
+            lock.setPasscode(first.text.toString())
             busy = false
             onDone(true)
         }
@@ -267,11 +265,8 @@ fun SetPasscodeDialog(lock: PasscodeLock, change: Boolean, onDone: (Boolean) -> 
                     Spacer(Modifier.height(12.dp))
                 } else {
                     PasscodeField(
-                        value = current,
-                        onValueChange = {
-                            current = it
-                            currentVerdict = null
-                        },
+                        state = current,
+                        onEdit = { currentVerdict = null },
                         label = stringResource(Res.string.passcode_current),
                         onDone = save,
                         error = verdictText(currentVerdict),
@@ -279,21 +274,15 @@ fun SetPasscodeDialog(lock: PasscodeLock, change: Boolean, onDone: (Boolean) -> 
                     )
                 }
                 PasscodeField(
-                    value = first,
-                    onValueChange = {
-                        first = it
-                        error = null
-                    },
+                    state = first,
+                    onEdit = { error = null },
                     label = stringResource(Res.string.passcode_new),
                     onDone = save,
                     focus = !change,
                 )
                 PasscodeField(
-                    value = second,
-                    onValueChange = {
-                        second = it
-                        error = null
-                    },
+                    state = second,
+                    onEdit = { error = null },
                     label = stringResource(Res.string.passcode_again),
                     onDone = save,
                     error = error,

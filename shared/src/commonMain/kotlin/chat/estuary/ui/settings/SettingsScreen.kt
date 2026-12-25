@@ -11,7 +11,6 @@ import chat.estuary.platform.AppPermission
 import chat.estuary.platform.rememberPermission
 import androidx.compose.material3.Switch
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -146,7 +145,7 @@ fun SettingsScreen(
     onOpenEvents: () -> Unit = {},
     onOpenPacks: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
-    onOpenPreferences: () -> Unit = {},
+    onOpenPreferences: (PreferenceSection) -> Unit = {},
     onOpenBackup: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
@@ -205,7 +204,7 @@ fun SettingsScreen(
                 ) { Text(stringResource(Res.string.settings_add_account)) }
             }
 
-            SectionTitle(stringResource(Res.string.settings_section_app))
+            SectionTitle(stringResource(Res.string.preferences_title))
             SettingsCard {
                 ListItem(
                     supportingContent = { Text(stringResource(Res.string.settings_appearance_summary)) },
@@ -213,26 +212,17 @@ fun SettingsScreen(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(onClick = onOpenAppearance),
                 ) { Text(stringResource(Res.string.settings_appearance_open)) }
-                ListItem(
-                    supportingContent = { Text(stringResource(Res.string.preferences_summary)) },
-                    leadingContent = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable(onClick = onOpenPreferences),
-                ) { Text(stringResource(Res.string.preferences_title)) }
-                if (LocalApp.current.backup != null) {
+                val whatsApp = accounts.any { it.network == NetworkKind.WHATS_APP }
+                PreferenceSection.entries.forEach { section ->
+                    // Nothing to set there without a WhatsApp account.
+                    if (section == PreferenceSection.WhatsApp && !whatsApp) return@forEach
                     ListItem(
-                        supportingContent = { Text(stringResource(Res.string.settings_backup_summary)) },
-                        leadingContent = { Icon(painterResource(Res.drawable.ic_backup), contentDescription = null) },
+                        supportingContent = { Text(stringResource(section.summary)) },
+                        leadingContent = { Icon(painterResource(section.icon), contentDescription = null, modifier = Modifier.size(24.dp)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable(onClick = onOpenBackup),
-                    ) { Text(stringResource(Res.string.settings_backup)) }
+                        modifier = Modifier.clickable { onOpenPreferences(section) },
+                    ) { Text(stringResource(section.title)) }
                 }
-                ListItem(
-                    supportingContent = { Text(stringResource(Res.string.storage_settings_summary)) },
-                    leadingContent = { Icon(painterResource(Res.drawable.ic_storage), contentDescription = null) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.clickable(onClick = onOpenStorage),
-                ) { Text(stringResource(Res.string.storage_title)) }
             }
 
             SectionTitle(stringResource(Res.string.settings_section_messages))
@@ -255,6 +245,24 @@ fun SettingsScreen(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(onClick = onOpenPacks),
                 ) { Text(stringResource(Res.string.packs_title)) }
+            }
+
+            SectionTitle(stringResource(Res.string.settings_section_data))
+            SettingsCard {
+                if (LocalApp.current.backup != null) {
+                    ListItem(
+                        supportingContent = { Text(stringResource(Res.string.settings_backup_summary)) },
+                        leadingContent = { Icon(painterResource(Res.drawable.ic_backup), contentDescription = null) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable(onClick = onOpenBackup),
+                    ) { Text(stringResource(Res.string.settings_backup)) }
+                }
+                ListItem(
+                    supportingContent = { Text(stringResource(Res.string.storage_settings_summary)) },
+                    leadingContent = { Icon(painterResource(Res.drawable.ic_storage), contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(onClick = onOpenStorage),
+                ) { Text(stringResource(Res.string.storage_title)) }
             }
 
             LocalApp.current.mcp?.let { mcp ->

@@ -111,7 +111,7 @@ data class InboxUiState(
     val list: ChatList? = null,
 )
 
-/** [favouritesFirst]: Settings › Preferences › Chats › Favourites at the top. */
+/** [favouritesFirst]: Settings › Chat list › Favourites at the top. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxViewModel(private val holder: CoreHolder, favouritesFirst: Flow<Boolean>) : ViewModel() {
 

@@ -95,7 +95,7 @@ fun CallButton(chat: ChatRef, name: String, isDirect: Boolean) {
 
 /**
  * A WhatsApp chat's call button: the user's one way to call at once, or a menu of the ways they
- * picked (Settings › Preferences › Calls). A group is never called by phone.
+ * picked (Settings › Calls). A group is never called by phone.
  */
 @Composable
 private fun WhatsAppCallButton(

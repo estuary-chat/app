@@ -1,5 +1,6 @@
 package chat.estuary.ui.links
 
+import chat.estuary.ui.timeline.MessageText
 import chat.estuary.app.LocalApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -242,7 +243,7 @@ private fun InviteSheet(prompt: LinkPrompt.Invite) {
                     )
                     invite.description?.let {
                         Spacer(Modifier.height(12.dp))
-                        Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        MessageText(it, html = null, style = MaterialTheme.typography.bodyMedium, maxLines = 8)
                     }
                     if (invite.needsApproval && invite.joined == null) {
                         Spacer(Modifier.height(12.dp))

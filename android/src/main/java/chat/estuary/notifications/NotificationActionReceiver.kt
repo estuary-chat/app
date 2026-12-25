@@ -27,15 +27,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         app.appScope.launch {
             try {
-                val timeline = app.core.get().openTimeline(target.chat)
+                val core = app.core.get()
+                if (reply == null) {
+                    core.markChatRead(target.chat)
+                    app.messageNotifier.onMarkedRead(target)
+                    return@launch
+                }
+                val timeline = core.openTimeline(target.chat)
                 try {
-                    if (reply != null) {
-                        timeline.sendText(reply, emptyList())
-                        app.messageNotifier.onReplied(target, reply)
-                    } else {
-                        timeline.markAsRead()
-                        app.messageNotifier.onMarkedRead(target)
-                    }
+                    timeline.sendText(reply, emptyList())
+                    app.messageNotifier.onReplied(target, reply)
                 } finally {
                     timeline.destroy()
                 }

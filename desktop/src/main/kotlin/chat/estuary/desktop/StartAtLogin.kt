@@ -74,11 +74,14 @@ internal object StartAtLogin {
                 if (on) {
                     file.parentFile.mkdirs()
                     file.writeText(
-                        listOf(
+                        listOfNotNull(
                             "[Desktop Entry]",
                             "Type=Application",
                             "Name=Estuary",
                             "Exec=\"$launcher\" $BACKGROUND",
+                            // Installed from the DEB or the RPM (an AppImage is one file).
+                            File(launcher).resolveSibling("../lib/Estuary.png").normalize()
+                                .takeIf { it.isFile }?.let { "Icon=${it.path}" },
                             "X-GNOME-Autostart-enabled=true",
                         ).joinToString("\n", postfix = "\n"),
                     )

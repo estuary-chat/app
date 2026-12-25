@@ -187,6 +187,7 @@ impl WhatsAppNetwork {
             is_group: true,
             reply_to: None,
             forwarded: 0,
+            thread_root: None,
         };
         if let Err(e) = self.store.insert(message, false).await {
             warn!("cannot keep a WhatsApp group event: {e}");
@@ -229,6 +230,7 @@ impl WhatsAppNetwork {
             is_group: update.chat.is_group(),
             reply_to: None,
             forwarded: 0,
+            thread_root: None,
         };
         if let Err(e) = self.store.insert(message, false).await {
             warn!("cannot keep a WhatsApp chat theme change: {e}");

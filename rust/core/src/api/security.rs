@@ -9,9 +9,12 @@
 //!   the recovery key are lost (or the account never set one up). Needs the password or an
 //!   approval in the browser.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream};
 use matrix_sdk::{
     Client,
     encryption::{
@@ -21,14 +24,15 @@ use matrix_sdk::{
             SasState, SasVerification, Verification, VerificationRequest, VerificationRequestState,
         },
     },
+    ruma::{DeviceId, UserId},
 };
 use tokio::sync::watch;
 
 use super::{
     TaskHandle,
     types::{
-        DeviceVerification, IdentityResetAuth, RecoveryStatus, SecurityListener, SecurityState,
-        VerificationEmoji, VerificationListener, VerificationPhase,
+        DeviceVerification, IdentityResetAuth, OtherDevice, RecoveryStatus, SecurityListener,
+        SecurityState, VerificationEmoji, VerificationListener, VerificationPhase,
     },
 };
 use crate::{
@@ -50,25 +54,71 @@ impl MatrixSecurity {
     }
 }
 
-fn state_of(
-    verification: VerificationState,
-    recovery: RecoveryState,
-    can_verify_with_other_device: bool,
-) -> SecurityState {
+/// How often to ask the server again while it's not known whether the account has an identity
+/// (offline).
+const ASK_AGAIN: Duration = Duration::from_secs(10);
+
+/// The account's verification and recovery as they are now.
+async fn read_state(client: &Client) -> SecurityState {
+    let encryption = client.encryption();
+    // While this device knows no identity of the account, this asks the server for one. So when
+    // there's still none after it worked, the account never made one; before that nobody can say,
+    // and a new sign-in mustn't look like an account without encryption.
+    let can_verify_with_other_device = encryption.has_devices_to_verify_against().await;
+    let own = client.user_id();
+    let verification = match (encryption.verification_state().get(), own) {
+        (VerificationState::Verified, _) => DeviceVerification::Verified,
+        (VerificationState::Unverified, _) => DeviceVerification::Unverified,
+        (VerificationState::Unknown, Some(own)) if can_verify_with_other_device.is_ok() => {
+            match encryption.get_user_identity(own).await {
+                Ok(None) => DeviceVerification::NoIdentity,
+                _ => DeviceVerification::Unknown,
+            }
+        }
+        (VerificationState::Unknown, _) => DeviceVerification::Unknown,
+    };
+    let other_devices = match own {
+        Some(own) if verification != DeviceVerification::Unknown => {
+            other_devices(client, own).await
+        }
+        _ => Vec::new(),
+    };
     SecurityState {
-        can_verify_with_other_device,
-        verification: match verification {
-            VerificationState::Verified => DeviceVerification::Verified,
-            VerificationState::Unverified => DeviceVerification::Unverified,
-            VerificationState::Unknown => DeviceVerification::Unknown,
-        },
-        recovery: match recovery {
+        verification,
+        recovery: match encryption.recovery().state() {
             RecoveryState::Enabled => RecoveryStatus::Enabled,
             RecoveryState::Disabled => RecoveryStatus::Disabled,
             RecoveryState::Incomplete => RecoveryStatus::Incomplete,
             RecoveryState::Unknown => RecoveryStatus::Unknown,
         },
+        can_verify_with_other_device: can_verify_with_other_device.unwrap_or(false),
+        other_devices,
     }
+}
+
+/// The account's other sessions with encryption, by ID.
+async fn other_devices(client: &Client, own: &UserId) -> Vec<OtherDevice> {
+    let Ok(devices) = client.encryption().get_user_devices(own).await else {
+        return Vec::new();
+    };
+    let mut others: Vec<OtherDevice> = devices
+        .devices()
+        .filter(|device| Some(device.device_id()) != client.device_id() && !device.is_dehydrated())
+        .map(|device| OtherDevice {
+            device_id: device.device_id().to_string(),
+            name: device_name(device.display_name()),
+            verified: device.is_cross_signed_by_owner(),
+        })
+        .collect();
+    others.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    others
+}
+
+/// What a device calls itself, if anything.
+fn device_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn crypto_error(action: &str, error: impl std::fmt::Display) -> CoreError {
@@ -77,28 +127,40 @@ fn crypto_error(action: &str, error: impl std::fmt::Display) -> CoreError {
 
 #[uniffi::export]
 impl MatrixSecurity {
-    /// Streams whether this device is verified and whether recovery is set up.
+    /// Streams whether this device is verified, whether recovery is set up, and the user's other
+    /// sessions.
     pub fn subscribe(&self, listener: Arc<dyn SecurityListener>) -> Arc<TaskHandle> {
-        let encryption = self.client.encryption();
+        let client = self.client.clone();
         TaskHandle::new(runtime::handle().spawn(async move {
+            let encryption = client.encryption();
             let mut verification = encryption.verification_state();
             let recovery = encryption.recovery();
             let mut recovery_states = Box::pin(recovery.state_stream());
-            let (mut v, mut r) = (verification.get(), recovery.state());
+            let own = client.user_id();
+            let mut own_devices = match encryption.devices_stream().await {
+                Ok(updates) => updates
+                    .filter(|update| {
+                        let ours = own.is_some_and(|own| {
+                            update.new.contains_key(own) || update.changed.contains_key(own)
+                        });
+                        std::future::ready(ours)
+                    })
+                    .boxed(),
+                Err(_) => stream::pending().boxed(),
+            };
             let mut last = None;
             loop {
-                let others = encryption
-                    .has_devices_to_verify_against()
-                    .await
-                    .unwrap_or(false);
-                let state = state_of(v, r, others);
+                let state = read_state(&client).await;
+                let unknown = state.verification == DeviceVerification::Unknown;
                 if last.as_ref() != Some(&state) {
                     listener.on_state(state.clone());
                     last = Some(state);
                 }
                 tokio::select! {
-                    Some(next) = verification.next() => v = next,
-                    Some(next) = recovery_states.next() => r = next,
+                    Some(_) = verification.next() => {}
+                    Some(_) = recovery_states.next() => {}
+                    Some(_) = own_devices.next() => {}
+                    () = tokio::time::sleep(ASK_AGAIN), if unknown => {}
                     else => return,
                 }
             }
@@ -195,13 +257,39 @@ impl MatrixSecurity {
                 .map_err(|e| crypto_error("cannot load your identity", e))?
                 .ok_or_else(|| {
                     CoreError::unsupported(
-                        "this account has no cross-signing identity yet; set it up from another Matrix app",
+                        "this account hasn't set up encryption yet, so there's nothing to verify with",
                     )
                 })?;
             let request = identity
                 .request_verification()
                 .await
                 .map_err(|e| crypto_error("cannot ask your other sessions", e))?;
+            Ok(MatrixVerification::new(request))
+        })
+        .await
+    }
+
+    /// Asks the user's session `device_id` to verify, from this (verified) one. Follow it with
+    /// the returned object.
+    pub async fn verify_device(
+        &self,
+        device_id: String,
+    ) -> Result<Arc<MatrixVerification>, CoreError> {
+        let client = self.client.clone();
+        runtime::run(async move {
+            let own = client
+                .user_id()
+                .ok_or_else(|| CoreError::not_signed_in("not signed in"))?;
+            let device = client
+                .encryption()
+                .get_device(own, <&DeviceId>::from(device_id.as_str()))
+                .await
+                .map_err(|e| crypto_error("cannot load that session", e))?
+                .ok_or_else(|| CoreError::not_found("that session"))?;
+            let request = device
+                .request_verification()
+                .await
+                .map_err(|e| crypto_error("cannot ask that session", e))?;
             Ok(MatrixVerification::new(request))
         })
         .await
@@ -271,6 +359,8 @@ pub struct MatrixVerification {
     request: VerificationRequest,
     sas: Arc<Mutex<Option<SasVerification>>>,
     phase: watch::Receiver<VerificationPhase>,
+    /// The device that asks, for a request that came in.
+    asking_device: Option<String>,
     _driver: AbortOnDrop<()>,
     /// Kept while the verification lives (e.g. the chat it happens in stays subscribed).
     _hold: Option<Box<dyn std::any::Any + Send + Sync>>,
@@ -296,6 +386,15 @@ impl MatrixVerification {
         } else {
             VerificationPhase::Incoming
         };
+        let asking_device = match request.state() {
+            VerificationRequestState::Requested {
+                other_device_data, ..
+            } if !request.we_started() => Some(
+                device_name(other_device_data.display_name())
+                    .unwrap_or_else(|| other_device_data.device_id().to_string()),
+            ),
+            _ => None,
+        };
         let (tx, phase) = watch::channel(initial);
         let sas = Arc::new(Mutex::new(None));
         let driver = runtime::spawn_guarded(drive(request.clone(), tx, sas.clone()));
@@ -303,6 +402,7 @@ impl MatrixVerification {
             request,
             sas,
             phase,
+            asking_device,
             _driver: driver,
             _hold: hold,
         })
@@ -322,6 +422,11 @@ impl MatrixVerification {
     /// The other person's user ID, or `None` when verifying one of the user's own sessions.
     pub fn other_user_id(&self) -> Option<String> {
         (!self.request.is_self_verification()).then(|| self.request.other_user_id().to_string())
+    }
+
+    /// What the device that asks calls itself (or its ID), for a request that came in.
+    pub fn asking_device(&self) -> Option<String> {
+        self.asking_device.clone()
     }
 
     /// Streams where the verification is.

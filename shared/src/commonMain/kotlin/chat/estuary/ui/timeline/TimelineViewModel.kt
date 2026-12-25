@@ -35,6 +35,9 @@ import chat.estuary.core.TimelineItemContent
 import chat.estuary.core.itemsFlow
 import chat.estuary.core.pinnedFlow
 import chat.estuary.core.userMessage
+import chat.estuary.core.ChatDetails
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -109,6 +112,8 @@ data class TimelineUiState(
     /** Oldest first; `null` while the timeline opens. */
     val rows: List<TimelineRow>? = null,
     val paginating: Boolean = false,
+    /** Loading older messages failed: not tried again by itself until the user scrolls. */
+    val olderFailed: Boolean = false,
     val reachedStart: Boolean = false,
     val error: String? = null,
     /** The newest event, e.g. for the notification behind a bubble. */
@@ -136,16 +141,38 @@ data class TimelineUiState(
     val searching: Boolean = false,
 )
 
+/**
+ * Which messages the app can't show leave a note in a chat (Settings › Messages). Those that
+ * couldn't be decrypted are another kind, and always show.
+ */
+data class UnsupportedShown(
+    val show: Boolean = true,
+    /** Not those whose type starts with one of these (Matrix). */
+    val hiddenTypes: List<String> = emptyList(),
+    /** Not these types: what the chat's widgets read or send with the user's permission. */
+    val widgetTypes: Set<String> = emptySet(),
+) {
+    fun shows(eventType: String?): Boolean = when {
+        // WhatsApp: only the phone can show it; the user would otherwise not know it came.
+        eventType != null && (eventType == "unavailable" || eventType.startsWith("view_once")) -> true
+        !show -> false
+        eventType == null -> true
+        else -> eventType !in widgetTypes && hiddenTypes.none { eventType.startsWith(it) }
+    }
+}
+
 class TimelineViewModel(
     private val holder: CoreHolder,
+    /** For what goes on when the chat is closed (marking it read). */
+    private val appScope: CoroutineScope,
     private val chat: ChatRef,
     private val isDirect: Boolean,
     /** Shows this thread (its first message's event id) instead of the chat. */
     private val threadRoot: String? = null,
     /** Room events (joins, leaves, name changes, …) show; else only messages do. */
     private val showRoomEvents: Flow<Boolean> = flowOf(true),
-    /** Messages the app can't show appear as a note; else they're left out. */
-    private val showUnsupported: Flow<Boolean> = flowOf(true),
+    /** Which messages the app can't show appear as a note; the others are left out. */
+    private val unsupported: Flow<UnsupportedShown> = flowOf(UnsupportedShown()),
 ) : ViewModel() {
 
     private var timeline: ChatTimeline? = null
@@ -170,31 +197,43 @@ class TimelineViewModel(
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** A WhatsApp group's details, read once when the chat opens (`null` elsewhere). */
-    private val groupDetails = viewModelScope.async {
-        if (chat.network != NetworkKind.WHATS_APP || isDirect || threadRoot != null) {
-            null
-        } else {
+    /** A WhatsApp group's details (`null` elsewhere, and until read): see [refreshDetails]. */
+    private val groupDetails = MutableStateFlow<ChatDetails?>(null)
+    private var detailsJob: Job? = null
+
+    /**
+     * Reads the group's details again: when the chat opens or shows again, and after something
+     * happened in the group (someone left, its settings changed).
+     */
+    fun refreshDetails() {
+        if (chat.network != NetworkKind.WHATS_APP || isDirect) return
+        detailsJob?.cancel()
+        detailsJob = viewModelScope.launch {
             try {
-                holder.get().chatDetails(chat)
+                groupDetails.value = holder.get().chatDetails(chat)
             } catch (_: CoreException) {
-                null
+                // As before.
             }
         }
     }
 
+    private fun detail(of: (ChatDetails) -> Boolean): StateFlow<Boolean> =
+        groupDetails.map { it != null && of(it) }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     /**
      * A WhatsApp group where only admins may send messages and the user isn't one: the composer
-     * says so and only runs commands. Read once when the chat opens.
+     * says so and only runs commands. Not in a thread there: anyone may answer an announcement.
      */
-    val onlyAdminsPost: StateFlow<Boolean> = flow { emit(groupDetails.await()?.can?.send == false) }
-        .catch { emit(false) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val onlyAdminsPost: StateFlow<Boolean> = detail { threadRoot == null && !it.can.send }
 
-    /** A WhatsApp group whose members may report messages to its admins. Read once when the chat opens. */
-    val adminReports: StateFlow<Boolean> = flow { emit(groupDetails.await()?.adminReports == true) }
-        .catch { emit(false) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** A group the user is no longer in: its messages stay, but nothing can be sent. */
+    val hasLeft: StateFlow<Boolean> = detail { it.hasLeft }
+
+    /** A community's announcements: answers to a message go in its thread, not in the chat. */
+    val answersInThreads: StateFlow<Boolean> = detail { it.answersInThreads }
+
+    /** A WhatsApp group whose members may report messages to its admins. */
+    val adminReports: StateFlow<Boolean> = detail { it.adminReports == true }
 
     /** Who else is typing or recording a voice message; followed only while the chat is on screen. */
     val typing: StateFlow<TypingActivity> = flow { emitAll(opened.await().typingActivityFlow()) }
@@ -275,8 +314,6 @@ class TimelineViewModel(
                 InboxQuery(accountId = chat.accountId, chatIds = listOf(chat.id)),
                 1,
             ).first().chats.firstOrNull()
-            // Opening a chat marked unread clears the mark (like reading it does).
-            if (summary?.isMarkedUnread == true) { val _ = runCatching { core.setMarkedUnread(chat, false) } }
             summary?.unreadCount?.toInt() ?: 0
         } catch (_: CoreException) {
             0
@@ -325,12 +362,16 @@ class TimelineViewModel(
             try {
                 opened.await().itemsFlow()
                     .combine(hidden) { all, hidden -> all to hidden }
-                    .combine(showRoomEvents.combine(showUnsupported) { e, u -> e to u }.distinctUntilChanged()) {
+                    .combine(showRoomEvents.combine(unsupported) { e, u -> e to u }.distinctUntilChanged()) {
                             (all, hidden), shown ->
                         Triple(all, hidden, shown)
                     }
+                    .combine(hasLeft) { (all, hidden, shown), left ->
+                        // Nothing can be sent to a group the user left: no replying or editing.
+                        Triple(if (left) all.map(::readOnly) else all, hidden, shown)
+                    }
                     .map { (all, hidden, shown) ->
-                        val (showEvents, showUnknown) = shown
+                        val (showEvents, unknown) = shown
                         // Thread replies belong in their thread, not in the chat.
                         val items = if (threadRoot != null) {
                             all
@@ -338,12 +379,15 @@ class TimelineViewModel(
                             all.filter { (it.content as? TimelineItemContent.Event)?.event?.threadRoot == null }
                         }.filter { (it.content as? TimelineItemContent.Event)?.event?.eventId !in hidden }
                             .let { if (showEvents) it else withoutRoomEvents(it) }
-                            .let { if (showUnknown) it else it.filterNot(::isUnsupported) }
+                            .filter { item -> unsupportedIn(item)?.let { unknown.shows(it.eventType) } ?: true }
                         withGalleries(withDivider(toRows(items, isDirect), unreadAtOpen.await())) to
                             items.lastOrNull { it.message() != null }.message()
                     }
                     .flowOn(Dispatchers.Default)
                     .collect { (rows, latest) ->
+                        // Something happened in the group: what the user may do there may differ.
+                        val notice = (rows.lastOrNull() as? TimelineRow.Notice)?.key
+                        if (notice != null && _state.value.rows.let { it != null && it.lastOrNull()?.key != notice }) refreshDetails()
                         _state.update { state ->
                             state.copy(
                                 rows = rows,
@@ -361,20 +405,19 @@ class TimelineViewModel(
     fun loadOlder() {
         val current = _state.value
         if (current.paginating || current.reachedStart || current.rows == null) return
-        _state.update { it.copy(paginating = true) }
+        _state.update { it.copy(paginating = true, olderFailed = false) }
         viewModelScope.launch {
             try {
                 val reachedStart = opened.await().paginateBackwards()
                 _state.update { it.copy(reachedStart = it.reachedStart || reachedStart) }
             } catch (e: CoreException) {
-                _state.update { it.copy(error = e.userMessage()) }
+                _state.update { it.copy(error = e.userMessage(), olderFailed = true) }
             } finally {
                 _state.update { it.copy(paginating = false) }
             }
         }
     }
 
-    /** Sends [text]: the new text of the message being edited, a reply, or a new message. */
     /** Stars or unstars a message (a copy is kept for the Starred list). */
     fun star(event: TimelineEvent, chatName: String) {
         val id = event.eventId ?: return
@@ -860,15 +903,33 @@ class TimelineViewModel(
         return target
     }
 
-    /** Called while the chat is visible and new items arrive; debounced. */
+    /** Whether [markAsRead] has run: the first time, it doesn't wait. */
+    private var markedRead = false
+
+    /**
+     * Everything here counts as read: at once when the chat opens, so its dot goes even if it's
+     * only looked at for a moment, then shortly after each new message. It goes on when the chat
+     * is closed meanwhile; the core sends the receipts, now or once it can.
+     */
     fun markAsRead() {
+        val wait = if (markedRead) MARK_READ_DEBOUNCE_MS else 0
+        markedRead = true
         markReadJob?.cancel()
-        markReadJob = viewModelScope.launch {
-            delay(MARK_READ_DEBOUNCE_MS)
+        markReadJob = appScope.launch {
+            delay(wait)
             try {
-                opened.await().markAsRead()
+                if (threadRoot != null) {
+                    opened.await().markAsRead()
+                } else {
+                    // Counted first, for the "new messages" divider.
+                    unreadAtOpen.join()
+                    holder.get().markChatRead(chat)
+                }
             } catch (_: CoreException) {
-                // Best effort; retried on the next update.
+                // Best effort; again with the next message.
+            } catch (e: IllegalStateException) {
+                // A thread closed while this waited: its timeline is gone, and can't be called.
+                if (e is CancellationException) throw e
             }
         }
     }
@@ -895,14 +956,20 @@ private fun TimelineItem?.message(): TimelineEvent? {
     return event.takeIf { it.content is EventContent.Message }
 }
 
+/** [item] with nothing to do to it that would send something. */
+private fun readOnly(item: TimelineItem): TimelineItem {
+    val event = (item.content as? TimelineItemContent.Event)?.event ?: return item
+    return item.copy(content = TimelineItemContent.Event(event.copy(canReply = false, canEdit = false, canDelete = false)))
+}
+
+/** The message in [item], if it's of a kind the app can't show. */
+private fun unsupportedIn(item: TimelineItem): MessageBody.Unsupported? =
+    ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.Message)?.body as? MessageBody.Unsupported
+
 /**
  * [items] without room events (joins, leaves, name and topic changes, …), keeping calls and the
  * room's creation, and without the date dividers that are left with nothing under them.
  */
-/** A message of a kind the app can't show. */
-private fun isUnsupported(item: TimelineItem): Boolean =
-    ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.Message)?.body is MessageBody.Unsupported
-
 private fun withoutRoomEvents(items: List<TimelineItem>): List<TimelineItem> {
     val kept = items.filter { item ->
         val change = ((item.content as? TimelineItemContent.Event)?.event?.content as? EventContent.State)?.change

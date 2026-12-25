@@ -139,13 +139,14 @@ fun InviteScreen(chat: ChatRef, onDone: () -> Unit, modifier: Modifier = Modifie
         androidx.compose.foundation.layout.Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
             if (canShareHistory) {
                 androidx.compose.material3.ListItem(
-                    headlineContent = { Text(stringResource(Res.string.ci_share_history)) },
                     supportingContent = { Text(stringResource(Res.string.ci_share_history_hint)) },
                     trailingContent = {
                         androidx.compose.material3.Switch(checked = shareHistory, onCheckedChange = { shareHistory = it })
                     },
                     modifier = Modifier.clickable { shareHistory = !shareHistory },
-                )
+                ) {
+                    Text(stringResource(Res.string.ci_share_history))
+                }
             }
             if (sharesKeys) {
                 Text(
@@ -355,9 +356,6 @@ fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, m
             // WhatsApp: the username and its key, set in the phone app (linked devices can't).
             p?.username?.let { username ->
                 androidx.compose.material3.ListItem(
-                    headlineContent = {
-                        androidx.compose.foundation.text.selection.SelectionContainer { Text("@$username") }
-                    },
                     overlineContent = { Text(stringResource(Res.string.profile_username)) },
                     supportingContent = {
                         Text(
@@ -366,7 +364,9 @@ fun ProfileScreen(accountId: String, network: NetworkKind, onBack: () -> Unit, m
                         )
                     },
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer { Text("@$username") }
+                }
             }
             Button(
                 enabled = !busy && name.isNotBlank(),

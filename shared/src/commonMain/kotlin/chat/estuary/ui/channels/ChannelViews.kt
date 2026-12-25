@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import chat.estuary.ui.timeline.MessageText
 import chat.estuary.app.LocalApp
 import chat.estuary.core.ChannelDetails
 import chat.estuary.core.ChatRef
@@ -174,8 +175,9 @@ fun ChannelLinkSheet(
                 else -> {
                     Box(Modifier.padding(vertical = 16.dp)) { ChannelHeader(shown) }
                     shown.description?.takeIf { it.isNotBlank() }?.let { description ->
-                        Text(
+                        MessageText(
                             description,
+                            html = null,
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 6,
                             modifier = Modifier.padding(bottom = 16.dp),
@@ -274,7 +276,7 @@ fun ChannelInfoScreen(chat: ChatRef, onBack: () -> Unit, onLeft: () -> Unit, mod
                 else -> {
                     ChannelHeader(shown)
                     shown.description?.takeIf { it.isNotBlank() }?.let { description ->
-                        SelectionContainer { Text(description, style = MaterialTheme.typography.bodyLarge) }
+                        SelectionContainer { MessageText(description, html = null, style = MaterialTheme.typography.bodyLarge) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), modifier = Modifier.fillMaxWidth()) {
                         muted?.let { isMuted ->

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import chat.estuary.ui.common.BrandMark
+import chat.estuary.ui.updates.AboutUpdates
 import chat.estuary.ui.updates.AboutWhatsNew
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
@@ -72,7 +73,7 @@ const val PRIVACY_POLICY_URL = "https://estuary.devs.surf/privacy"
 
 /** The app's version, what it keeps where, its privacy policy, and the open-source libraries it is built from. */
 @Composable
-fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
+fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit, onReport: () -> Unit) {
     val version = LocalApp.current.appVersion
     BackScaffold(stringResource(Res.string.about_title), onBack) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
@@ -92,7 +93,12 @@ fun AboutScreen(onBack: () -> Unit, onOpenLicenses: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
+            AboutUpdates()
             AboutWhatsNew()
+            ListItem(
+                supportingContent = { Text(stringResource(Res.string.report_summary)) },
+                modifier = Modifier.clickable(onClick = onReport),
+            ) { Text(stringResource(Res.string.report_title)) }
             val links = LocalUriHandler.current
             ListItem(
                 supportingContent = { Text(PRIVACY_POLICY_URL.removePrefix("https://")) },

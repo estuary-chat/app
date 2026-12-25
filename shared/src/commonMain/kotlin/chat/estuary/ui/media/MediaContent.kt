@@ -5,16 +5,18 @@ import androidx.compose.material3.IconButton
 import chat.estuary.app.LocalApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import chat.estuary.media.Playback
 import chat.estuary.media.Transcript
 import chat.estuary.media.TranscriptFailure
 import chat.estuary.resources.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,11 +43,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
@@ -98,7 +105,7 @@ fun MediaContent(body: MessageBody.Media, accountId: String, onOpen: (ViewerItem
         }
         if (body.caption.isNotBlank() && body.kind != MediaKind.STICKER) {
             Spacer(Modifier.height(6.dp))
-            MessageText(body.caption, body.captionHtml, MaterialTheme.typography.bodyLarge)
+            MessageText(body.caption, body.captionHtml, MaterialTheme.typography.bodyLarge, readMore = true)
         }
     }
 }
@@ -168,6 +175,19 @@ fun LoadBadge(handle: MediaHandle?, media: MediaInfo) {
     }
 }
 
+/**
+ * The picture of a photo or [video] in a grid of small tiles: its thumbnail. A photo without one
+ * is shown itself, downloaded only as Settings allow ([LoadBadge] offers it otherwise). A video
+ * without one has none (`null`): its file isn't a picture, and would be downloaded whole only to
+ * show nothing.
+ */
+@Composable
+fun rememberTile(accountId: String, media: MediaInfo, video: Boolean): MediaHandle? = when {
+    media.thumbnail != null -> rememberMedia(accountId, media.thumbnail)
+    video -> null
+    else -> rememberMedia(accountId, media.source, auto = rememberAutoDownload(MediaCategory.Photo, media))
+}
+
 /** A video's preview with a play button; it downloads ahead (as Settings allow) to play at once. */
 @Composable
 private fun VideoThumbnail(media: MediaInfo, accountId: String, received: Boolean, onClick: () -> Unit) {
@@ -222,16 +242,36 @@ private fun VideoThumbnail(media: MediaInfo, accountId: String, received: Boolea
     }
 }
 
+/** What an item that isn't the one in the player has. */
+private val NotPlaying = Playback()
+
+/** This playback if it's of item [id]. */
+private fun Playback.of(id: String): Playback = if (this.id == id) this else NotPlaying
+
 /** Play / pause, a waveform (voice notes) or progress bar to seek in, and the time. */
 @Composable
 private fun AudioPlayer(media: MediaInfo, accountId: String) {
     val app = LocalApp.current
     val player = app.audioPlayer
-    val playback by player.state.collectAsStateWithLifecycle()
+    // Only this item's: the player's state changes several times a second, and the other voice
+    // notes on screen have nothing to do with it. The position moves the waveform without
+    // recomposing (it's read when drawn), so this one recomposes once a second, for the time.
+    val before = remember(player, media.source) { player.state.value.of(media.source) }
+    val playback = remember(player, media.source) {
+        player.state.map { it.of(media.source) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(before)
+    val current by remember(playback, media.source) { derivedStateOf { playback.value.id == media.source } }
+    val playing by remember(playback) { derivedStateOf { playback.value.playing } }
+    val speed by remember(playback) { derivedStateOf { playback.value.speed } }
+    val time by remember(playback, media.durationMs) {
+        derivedStateOf {
+            val now = playback.value
+            formatDuration(if (now.playing) now.positionMs else media.durationMs?.toLong() ?: now.durationMs)
+        }
+    }
     // Voice notes are small: they always download. Other audio is a file.
     val allowed = rememberAutoDownload(MediaCategory.File, media)
     val handle = rememberMedia(accountId, media.source, auto = media.isVoice || allowed)
-    val current = playback.id == media.source
     var playWhenReady by remember { mutableStateOf(false) }
     val title = media.filename ?: stringResource(if (media.isVoice) Res.string.media_voice else Res.string.media_audio)
     LaunchedEffect(handle?.path, playWhenReady) {
@@ -241,7 +281,6 @@ private fun AudioPlayer(media: MediaInfo, accountId: String) {
             player.toggle(media.source, file, title)
         }
     }
-    val progress = if (current && playback.durationMs > 0) playback.positionMs.toFloat() / playback.durationMs else 0f
     val content = LocalContentColor.current
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.widthIn(min = 220.dp, max = 280.dp)) {
         FilledTonalIconButton(onClick = {
@@ -255,27 +294,26 @@ private fun AudioPlayer(media: MediaInfo, accountId: String) {
         }) {
             when {
                 handle?.state == MediaLoad.Loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                current && playback.playing -> Icon(painterResource(Res.drawable.ic_pause), stringResource(Res.string.media_pause))
+                playing -> Icon(painterResource(Res.drawable.ic_pause), stringResource(Res.string.media_pause))
                 else -> Icon(Icons.Default.PlayArrow, stringResource(Res.string.media_play))
             }
         }
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Waveform(
                 samples = media.waveform,
-                progress = progress,
+                progress = { playback.value.let { if (it.durationMs > 0) it.positionMs.toFloat() / it.durationMs else 0f } },
                 color = content,
                 onSeek = { fraction -> if (current) player.seek(media.source, fraction) },
             )
-            val shown = if (current && playback.playing) playback.positionMs else media.durationMs?.toLong() ?: playback.durationMs
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    formatDuration(shown),
+                    time,
                     style = MaterialTheme.typography.labelSmall,
                     color = content.copy(alpha = 0.7f),
                     modifier = Modifier.weight(1f),
                 )
                 // The speed, while this one is playing or paused: tap for the next one.
-                if (current) SpeedButton(playback.speed, content) { player.nextSpeed() }
+                if (current) SpeedButton(speed, content) { player.nextSpeed() }
             }
         }
     }
@@ -350,28 +388,35 @@ private fun VoiceTranscript(media: MediaInfo, path: String?) {
     }
 }
 
-/** Bars of the voice note's loudness (flat when unknown), filled up to [progress]. */
+/**
+ * Bars of the voice note's loudness (flat when unknown), filled up to [progress], from the left in
+ * every language (like the taps that seek). Drawn on one canvas that asks for [progress] itself:
+ * playing only draws it again, and a chat full of voice notes has no box per bar to lay out.
+ */
 @Composable
-private fun Waveform(samples: List<Float>, progress: Float, color: Color, onSeek: (Float) -> Unit) {
-    val bars = if (samples.isEmpty()) List(40) { 0.3f } else resample(samples, 40)
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+private fun Waveform(samples: List<Float>, progress: () -> Float, color: Color, onSeek: (Float) -> Unit) {
+    val bars = remember(samples) { if (samples.isEmpty()) List(40) { 0.3f } else resample(samples, 40) }
+    val seek by rememberUpdatedState(onSeek)
+    Canvas(
+        Modifier
             .fillMaxWidth()
             .height(28.dp)
             .pointerInput(Unit) {
-                detectTapGestures { offset -> onSeek(offset.x / size.width) }
+                detectTapGestures { offset -> seek(offset.x / size.width) }
             },
     ) {
+        val gap = 2.dp.toPx()
+        val barWidth = (size.width - gap * (bars.size - 1)) / bars.size
+        if (barWidth <= 0f) return@Canvas
+        val corner = CornerRadius(minOf(2.dp.toPx(), barWidth / 2))
+        val filled = progress()
         bars.forEachIndexed { i, level ->
-            val played = (i + 0.5f) / bars.size <= progress
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight(level.coerceIn(0.12f, 1f))
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (played) color else color.copy(alpha = 0.35f)),
+            val barHeight = size.height * level.coerceIn(0.12f, 1f)
+            drawRoundRect(
+                color = if ((i + 0.5f) / bars.size <= filled) color else color.copy(alpha = 0.35f),
+                topLeft = Offset(i * (barWidth + gap), (size.height - barHeight) / 2),
+                size = Size(barWidth, barHeight),
+                cornerRadius = corner,
             )
         }
     }

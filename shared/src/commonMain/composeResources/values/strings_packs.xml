@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Settings sections. -->
-    <string name="settings_section_app">App</string>
     <string name="settings_section_messages">Messages</string>
     <string name="action_save">Save</string>
     <string name="action_done">Done</string>

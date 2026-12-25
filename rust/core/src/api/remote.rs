@@ -74,7 +74,7 @@ estuary_base::__uniffi_remote_StatusViewer!();
 estuary_base::__uniffi_remote_StatusAuthor!();
 estuary_base::__uniffi_remote_StatusAudience!();
 estuary_base::__uniffi_remote_ChannelDetails!();
-// Room widgets ("extensions").
+// Room widgets.
 estuary_base::__uniffi_remote_WidgetKind!();
 estuary_base::__uniffi_remote_RoomWidget!();
 estuary_base::__uniffi_remote_IntegrationPolicy!();
@@ -125,7 +125,11 @@ estuary_base::__uniffi_remote_DirectoryPage!();
 estuary_base::__uniffi_remote_TextSpan!();
 estuary_base::__uniffi_remote_MessageSearchHit!();
 estuary_base::__uniffi_remote_MessageSearchPage!();
+estuary_base::__uniffi_remote_GalleryGroup!();
+estuary_base::__uniffi_remote_GalleryWidget!();
 estuary_base::__uniffi_remote_DeviceVerification!();
+estuary_base::__uniffi_remote_OtherDevice!();
+estuary_base::__uniffi_remote_UndecryptableReason!();
 estuary_base::__uniffi_remote_RecoveryStatus!();
 estuary_base::__uniffi_remote_SecurityState!();
 estuary_base::__uniffi_remote_VerificationEmoji!();

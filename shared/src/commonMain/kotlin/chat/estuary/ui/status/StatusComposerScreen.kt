@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -152,7 +152,7 @@ fun StatusComposerScreen(accountId: String, onBack: () -> Unit) {
                 }
                 BasicTextField(
                     state = textState,
-                    inputTransformation = InputTransformation.maxLength(700),
+                    inputTransformation = InputTransformation.maxLengthTrim(700),
                     textStyle = style,
                     cursorBrush = SolidColor(Color.White),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),

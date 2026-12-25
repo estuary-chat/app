@@ -18,11 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.estuary.resources.Res
-import chat.estuary.resources.ext_browser_closed
-import chat.estuary.resources.ext_browser_open_again
-import chat.estuary.resources.ext_browser_opened
-import chat.estuary.resources.ext_browser_page_closed
-import chat.estuary.resources.ext_browser_page_replaced
+import chat.estuary.resources.widget_browser_closed
+import chat.estuary.resources.widget_browser_open_again
+import chat.estuary.resources.widget_browser_opened
+import chat.estuary.resources.widget_browser_page_closed
+import chat.estuary.resources.widget_browser_page_replaced
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,7 +32,7 @@ import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * A widget's page in the system browser: the desktop's way to show an extension where the app
+ * A widget's page in the system browser: the desktop's way to show a widget where the app
  * has no web view of its own. The host page opens from the app's loopback listener with a
  * session of its own ([WidgetHostSession]) and talks to the app through it; in the app, [Show]
  * is a card saying where it is, with a way to open it again.
@@ -97,7 +97,7 @@ internal class BrowserWidgetPage(
 
     init {
         scope.launch {
-            val texts = getString(Res.string.ext_browser_page_closed) to getString(Res.string.ext_browser_page_replaced)
+            val texts = getString(Res.string.widget_browser_page_closed) to getString(Res.string.widget_browser_page_replaced)
             synchronized(lock) {
                 pageTexts = texts
                 session?.let { applyTexts(it, texts) }
@@ -125,7 +125,7 @@ internal class BrowserWidgetPage(
     @Composable
     override fun Show(modifier: Modifier) {
         val site = remember(url) { widgetDomain(url) ?: url }
-        val title = if (inBrowser) Res.string.ext_browser_opened else Res.string.ext_browser_closed
+        val title = if (inBrowser) Res.string.widget_browser_opened else Res.string.widget_browser_closed
         Box(modifier, contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                 Text(stringResource(title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -137,7 +137,7 @@ internal class BrowserWidgetPage(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
-                FilledTonalButton(onClick = ::openAgain) { Text(stringResource(Res.string.ext_browser_open_again)) }
+                FilledTonalButton(onClick = ::openAgain) { Text(stringResource(Res.string.widget_browser_open_again)) }
             }
         }
     }

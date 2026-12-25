@@ -1,7 +1,11 @@
 //! A room's gallery and list of threads, link previews, the ignore list, live location sharing
 //! and image packs (MSC2545 custom stickers and emoji).
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use matrix_sdk::{
     Client, Room,
@@ -448,6 +452,7 @@ pub(super) async fn add_sticker(
         .set_account_data_raw(kind, matrix_sdk::ruma::serde::Raw::from_json(raw))
         .await
         .map_err(failed("cannot save your stickers"))?;
+    forget_packs();
     Ok(shortcode)
 }
 
@@ -490,57 +495,108 @@ struct RawPackRooms {
     rooms: BTreeMap<OwnedRoomId, BTreeMap<String, serde_json::Value>>,
 }
 
+/// How long a room's packs are kept before they're asked for again: one changed on another
+/// device shows after that at the latest, one changed here at once ([`forget_packs`]).
+const PACKS_FRESH: Duration = Duration::from_secs(10 * 60);
+
+/// Packs by own user and room, and when they were fetched.
+type KnownPacks = HashMap<(OwnedUserId, OwnedRoomId), (Instant, Vec<ImagePack>)>;
+static PACKS: LazyLock<Mutex<KnownPacks>> = LazyLock::new(Mutex::default);
+
+/// The packs are asked for again next time: the user changed one.
+pub(super) fn forget_packs() {
+    PACKS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+}
+
 /// Packs usable in `room`: the user's own, the room's, and those of rooms the user enabled
 /// everywhere. Both the `im.ponies.*` event types clients use today and the spec's `m.` ones.
+/// Kept for a while ([`PACKS_FRESH`]): it's a request or two per pack, and the emoji panel,
+/// ":" suggestions and custom reactions all want them.
 pub(super) async fn image_packs(room: &Room) -> Result<Vec<ImagePack>, CoreError> {
-    let client = room.client();
+    let key = (room.own_user_id().to_owned(), room.room_id().to_owned());
+    if let Some((at, packs)) = PACKS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+        && at.elapsed() < PACKS_FRESH
+    {
+        return Ok(packs.clone());
+    }
+    let (packs, complete) = fetch_packs(room).await;
+    // Not with some missing (offline): those are tried again next time.
+    if complete {
+        PACKS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, (Instant::now(), packs.clone()));
+    }
+    Ok(packs)
+}
+
+/// [`image_packs`] from the server, all requests at once, and whether every one was answered.
+async fn fetch_packs(room: &Room) -> (Vec<ImagePack>, bool) {
+    use futures_util::future::join_all;
+    let client = &room.client();
+    let own = join_all(
+        ["im.ponies.user_emotes", "m.image_pack"]
+            .map(|kind| async move { (kind, account_data::<RawPack>(client, kind).await) }),
+    );
+    let rooms = join_all(
+        ["im.ponies.emote_rooms", "m.image_pack.rooms"]
+            .map(|kind| account_data::<RawPackRooms>(client, kind)),
+    );
+    let here = join_all(["im.ponies.room_emotes", "m.room.image_pack"].map(|kind| async move {
+        (kind, room_state::<RawPack>(client, room.room_id(), kind, "").await)
+    }));
+    let (own, here, rooms) = tokio::join!(own, here, rooms);
+    let mut complete = true;
     let mut packs = Vec::new();
-    for kind in ["im.ponies.user_emotes", "m.image_pack"] {
-        if let Some(pack) = account_data::<RawPack>(&client, kind).await {
-            packs.push(to_pack(
-                format!("user:{kind}"),
-                "Your pack".to_owned(),
-                pack,
-            ));
+    for (kind, pack) in own {
+        complete &= pack.is_ok();
+        if let Ok(Some(pack)) = pack {
+            packs.push(to_pack(format!("user:{kind}"), "Your pack".to_owned(), pack));
         }
     }
     let room_name = room.cached_display_name().map(|n| n.to_string());
-    for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
-        if let Some(pack) = room_state::<RawPack>(&client, room.room_id(), kind, "").await {
+    for (kind, pack) in here {
+        complete &= pack.is_ok();
+        if let Ok(Some(pack)) = pack {
             let name = room_name.clone().unwrap_or_else(|| "This room".to_owned());
             packs.push(to_pack(format!("{}:{kind}", room.room_id()), name, pack));
         }
     }
     let mut enabled = Vec::new();
-    for kind in ["im.ponies.emote_rooms", "m.image_pack.rooms"] {
-        if let Some(rooms) = account_data::<RawPackRooms>(&client, kind).await {
-            for (room_id, keys) in rooms.rooms {
+    for found in rooms {
+        complete &= found.is_ok();
+        if let Ok(Some(found)) = found {
+            for (room_id, keys) in found.rooms {
                 enabled.extend(keys.into_keys().map(|key| (room_id.clone(), key)));
             }
         }
     }
-    for (room_id, key) in enabled.into_iter().take(30) {
-        if room_id == room.room_id() && key.is_empty() {
-            continue;
-        }
-        let name = client
-            .get_room(&room_id)
-            .and_then(|r| r.cached_display_name())
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| room_id.to_string());
+    enabled.retain(|(room_id, key)| room_id != room.room_id() || !key.is_empty());
+    enabled.truncate(30);
+    let elsewhere = join_all(enabled.iter().map(|(room_id, key)| async move {
+        // The type clients use today first; the spec's only where there's none.
         for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
-            if let Some(pack) = room_state::<RawPack>(&client, &room_id, kind, &key).await {
-                packs.push(to_pack(
-                    format!("{room_id}:{kind}:{key}"),
-                    name.clone(),
-                    pack,
-                ));
-                break;
+            match room_state::<RawPack>(client, room_id, kind, key).await {
+                Ok(Some(pack)) => {
+                    let name = client
+                        .get_room(room_id)
+                        .and_then(|r| r.cached_display_name())
+                        .map_or_else(|| room_id.to_string(), |n| n.to_string());
+                    return Ok(Some(to_pack(format!("{room_id}:{kind}:{key}"), name, pack)));
+                }
+                Ok(None) => {}
+                Err(()) => return Err(()),
             }
         }
+        Ok(None)
+    }))
+    .await;
+    for pack in elsewhere {
+        complete &= pack.is_ok();
+        packs.extend(pack.ok().flatten());
     }
     packs.retain(|p| !p.images.is_empty());
-    Ok(packs)
+    (packs, complete)
 }
 
 pub(super) fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImagePack {
@@ -594,30 +650,35 @@ pub(super) fn to_pack(id: String, fallback_name: String, raw: RawPack) -> ImageP
     }
 }
 
-async fn account_data<T: serde::de::DeserializeOwned>(client: &Client, kind: &str) -> Option<T> {
+/// An account data event's content: `None` if there's none (or it's unreadable), `Err` if the
+/// server couldn't be asked.
+async fn account_data<T: serde::de::DeserializeOwned>(client: &Client, kind: &str) -> Result<Option<T>, ()> {
     let raw = client
         .account()
         .fetch_account_data(GlobalAccountDataEventType::from(kind))
         .await
-        .ok()
-        .flatten()?;
-    serde_json::from_str(raw.json().get()).ok()
+        .map_err(drop)?;
+    Ok(raw.and_then(|raw| serde_json::from_str(raw.json().get()).ok()))
 }
 
+/// A state event's content, like [`account_data`]. Rooms the user can't see have none.
 async fn room_state<T: serde::de::DeserializeOwned>(
     client: &Client,
     room_id: &matrix_sdk::ruma::RoomId,
     kind: &str,
     key: &str,
-) -> Option<T> {
+) -> Result<Option<T>, ()> {
     use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
     let request = get_state_event_for_key::v3::Request::new(
         room_id.to_owned(),
         StateEventType::from(kind),
         key.to_owned(),
     );
-    let response = client.send(request).await.ok()?;
-    serde_json::from_str(response.event_or_content.get()).ok()
+    match client.send(request).await {
+        Ok(response) => Ok(serde_json::from_str(response.event_or_content.get()).ok()),
+        Err(e) if e.client_api_error_kind().is_some() => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
 /// Sends a pack's sticker.

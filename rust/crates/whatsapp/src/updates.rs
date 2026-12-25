@@ -1,4 +1,4 @@
-//! Whether WhatsApp's Status and Channels are wanted at all (the app's Preferences › WhatsApp
+//! Whether WhatsApp's Status and Channels are wanted at all (the app's Settings › WhatsApp
 //! Status / WhatsApp Channels, both off until turned on). Off, status updates that arrive are
 //! dropped and nothing about channels is fetched or kept; the channels already stored stay out of
 //! the chat list. The same for every WhatsApp account.

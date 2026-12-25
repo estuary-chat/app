@@ -5,7 +5,7 @@ import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.Flow
 
 /*
- * The platform part of room widgets ("extensions"): a web view showing the host page
+ * The platform part of room widgets: a web view showing the host page
  * (composeResources/files/widget/host.html) at [widgetParentUrl], with the widget in a sandboxed
  * frame inside it. The host page passes the widget API's messages between the frame and the app
  * (see the comment at the top of host.html); the app passes them to and from the core's widget
@@ -45,7 +45,7 @@ interface WidgetPage : AutoCloseable {
  * A page for the widget at [url] (placeholders already filled in). Links the widget opens in a
  * new window go to [onOpenLink] (the system browser), never into the app's web view. Messages
  * for the widget sent before the host page says `estuary:ready` are held. [inDialog]: shown in
- * an extension's dialog, over the other pages ([CoversExtensionsBelow]).
+ * a widget's dialog, over the other pages ([CoversWidgetsBelow]).
  */
 expect fun createWidgetPage(url: String, bridge: WidgetBridge, onOpenLink: (String) -> Unit, inDialog: Boolean = false): WidgetPage
 

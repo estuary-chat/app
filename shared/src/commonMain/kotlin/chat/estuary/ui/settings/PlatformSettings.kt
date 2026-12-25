@@ -18,19 +18,19 @@ interface PlatformSettings {
     @Composable
     fun BackgroundSection() {}
 
-    /** Preferences › Notifications: how messages arrive while the app is closed. */
+    /** Settings › Notifications: how messages arrive while the app is closed. */
     @Composable
     fun PushRow(prefs: AppPrefs, store: AppPrefsStore) {}
 
-    /** Preferences › Notifications: the app icon's unread count (the desktop's taskbar). */
+    /** Settings › Notifications: the app icon's unread count (the desktop's taskbar). */
     @Composable
     fun BadgeRow(prefs: AppPrefs, store: AppPrefsStore) {}
 
-    /** Preferences › Calls, while calls ring in the app: whether they may ring full screen. */
+    /** Settings › Calls, while calls ring in the app: whether they may ring full screen. */
     @Composable
     fun FullScreenCallsRow() {}
 
-    /** Preferences › Privacy: locking the app. */
+    /** Settings › Privacy: locking the app. */
     @Composable
     fun AppLockRows(prefs: AppPrefs, store: AppPrefsStore) {}
 }

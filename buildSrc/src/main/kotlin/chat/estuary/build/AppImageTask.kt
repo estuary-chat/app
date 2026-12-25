@@ -64,6 +64,10 @@ abstract class AppImageTask @Inject constructor(
     @get:Input
     abstract val categories: Property<String>
 
+    /** The class of the app's windows ([LinuxMenuTask.windowClass]). */
+    @get:Input
+    abstract val windowClass: Property<String>
+
     @get:Input
     abstract val version: Property<String>
 
@@ -122,6 +126,7 @@ abstract class AppImageTask @Inject constructor(
                 "Icon=${id.get()}",
                 "Categories=${categories.get()}",
                 "Terminal=false",
+                "StartupWMClass=${windowClass.get()}",
                 "X-AppImage-Version=${version.get()}",
             ).joinToString("\n", postfix = "\n"),
         )

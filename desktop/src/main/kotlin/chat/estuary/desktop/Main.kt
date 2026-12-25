@@ -12,8 +12,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.res.loadSvgPainter
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -26,11 +26,13 @@ import chat.estuary.resources.tray_mute_hour
 import chat.estuary.resources.tray_mute_tomorrow
 import chat.estuary.resources.tray_muted_until
 import chat.estuary.resources.tray_unmute
+import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.isTraySupported
 import androidx.compose.ui.window.rememberWindowState
 import chat.estuary.app.LocalApp
+import chat.estuary.platform.SystemAccent
 import chat.estuary.platform.ToastHost
 import chat.estuary.resources.Res
 import chat.estuary.resources.app_name
@@ -46,14 +48,19 @@ import chat.estuary.resources.tray_lock
 import androidx.compose.runtime.collectAsState
 import chat.estuary.ui.common.shortcutFor
 import chat.estuary.ui.theme.EstuaryTheme
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.decodeToSvgPainter
 import org.jetbrains.compose.resources.stringResource
+import java.awt.Toolkit
 
 /** How much of decoded pictures stays in memory (Coil's cache). */
 private const val IMAGE_MEMORY_BYTES = 96L * 1024 * 1024
 
+@OptIn(ExperimentalComposeUiApi::class) // LocalWindowExceptionHandlerFactory
 fun main(args: Array<String>) {
     // Started by an MCP client (Claude Desktop): only passes messages to the running app.
     if (McpBridge.FLAG in args) {
@@ -61,9 +68,14 @@ fun main(args: Array<String>) {
         McpBridge.run()
         return
     }
+    // Linux: AWT names every window after the thread that starts it, and docks find the app's menu
+    // entry (its icon) by that name. So from here: the main class, as the entry says (LinuxMenuTask).
+    if (!DesktopPaths.isWindows && !DesktopPaths.isMac) { val _ = Toolkit.getDefaultToolkit() }
     useBundledCore()
     // Windows: Explorer's own file dialogs, not AWT's old one.
     if (DesktopPaths.isWindows) chat.estuary.platform.FileDialogs.native = WindowsFileDialogs
+    // The accent colour, for the first theme: no program is started for it on this thread.
+    if (DesktopPaths.isWindows) SystemAccent.native = ::windowsAccentColor else SystemAccent.prepare()
     // Started again after a restore: the old process holds the single-instance lock until it ends.
     args.indexOf(DesktopBackup.AFTER_PID).takeIf { it >= 0 }?.let { args.getOrNull(it + 1)?.toLongOrNull() }?.let { pid ->
         ProcessHandle.of(pid).ifPresent { old -> val _ = runCatching { old.onExit().get(15, java.util.concurrent.TimeUnit.SECONDS) } }
@@ -87,6 +99,7 @@ fun main(args: Array<String>) {
     // The system's notifications, and on Windows the app's identity: before any window opens.
     SystemNotifications.prepare()
     val app = DesktopApp()
+    val errors = WindowErrors(DesktopPaths.dataDir.resolve("core/logs/window-errors.log"), app.crashes) { it === app.platform.window }
     application {
         val icon = remember { estuaryIcon() }
         val name = stringResource(Res.string.app_name)
@@ -169,50 +182,56 @@ fun main(args: Array<String>) {
         LaunchedEffect(shown) {
             if (!shown) SingletonImageLoader.get(PlatformContext.INSTANCE).memoryCache?.clear()
         }
-        Window(
-            onCloseRequest = {
-                if (!inTray) {
-                    quit()
-                } else {
-                    shown = false
-                    // Once: where Estuary went.
-                    val desktop = app.preferences("desktop")
-                    if (!desktop.getBoolean(TRAY_HINT_SHOWN, false)) {
-                        desktop.edit { putBoolean(TRAY_HINT_SHOWN, true) }
-                        app.notifications.hint(hintTitle, hintText)
+        CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides errors) {
+            // Opened anew after a failure in it (WindowErrors), at the same place.
+            key(errors.generation) {
+                Window(
+                    onCloseRequest = {
+                        if (!inTray) {
+                            quit()
+                        } else {
+                            shown = false
+                            // Once: where Estuary went.
+                            val desktop = app.preferences("desktop")
+                            if (!desktop.getBoolean(TRAY_HINT_SHOWN, false)) {
+                                desktop.edit { putBoolean(TRAY_HINT_SHOWN, true) }
+                                app.notifications.hint(hintTitle, hintText)
+                            }
+                        }
+                    },
+                    visible = shown,
+                    state = state,
+                    title = name,
+                    icon = icon,
+                    // Keyboard shortcuts, before the focused field sees the keys (ui/common/Shortcuts.kt).
+                    onPreviewKeyEvent = { event -> shortcutFor(event)?.let { app.onShortcut(it) } != null },
+                ) {
+                    window.minimumSize = java.awt.Dimension(420, 560)
+                    app.platform.window = window
+                    chat.estuary.platform.FileDialogs.owner = window
+                    TaskbarBadgeEffect(app, window, shown)
+                    // MapLibre's maps draw into this window's GPU surface.
+                    ProvideDesktopMapPresentationHost(rememberDesktopAwtMapPresentationHost(window)) {
+                    // LocalWidgetWindow: widget pages are laid over this window (EmbeddedWidgetPage).
+                    CompositionLocalProvider(LocalApp provides app, LocalWidgetWindow provides window) {
+                        EstuaryTheme {
+                            WindowFrameColors()
+                            ToastHost(app.platform.toasts) {
+                                PasscodeLockHost(app.appLock) { EstuaryApp() }
+                            }
+                        }
                     }
-                }
-            },
-            visible = shown,
-            state = state,
-            title = name,
-            icon = icon,
-            // Keyboard shortcuts, before the focused field sees the keys (ui/common/Shortcuts.kt).
-            onPreviewKeyEvent = { event -> shortcutFor(event)?.let { app.onShortcut(it) } != null },
-        ) {
-            window.minimumSize = java.awt.Dimension(420, 560)
-            app.platform.window = window
-            TaskbarBadgeEffect(app, window, shown)
-            // MapLibre's maps draw into this window's GPU surface.
-            ProvideDesktopMapPresentationHost(rememberDesktopAwtMapPresentationHost(window)) {
-            // LocalWidgetWindow: extension pages are laid over this window (EmbeddedWidgetPage).
-            CompositionLocalProvider(LocalApp provides app, LocalWidgetWindow provides window) {
-                EstuaryTheme {
-                    WindowFrameColors()
-                    ToastHost(app.platform.toasts) {
-                        PasscodeLockHost(app.appLock) { EstuaryApp() }
                     }
                 }
             }
+            CallWindow(app, icon)
+            RingingWindow(app, icon)
+            McpApprovalWindow(app, icon)
+            // Chats popped out of the main window.
+            val chatWindows by app.platform.openChatWindows.collectAsState()
+            chatWindows.forEach { target ->
+                key(target.chat) { ChatWindow(app, target, icon, onClose = { app.platform.closeChatWindow(target.chat) }) }
             }
-        }
-        CallWindow(app, icon)
-        RingingWindow(app, icon)
-        McpApprovalWindow(app, icon)
-        // Chats popped out of the main window.
-        val chatWindows by app.platform.openChatWindows.collectAsState()
-        chatWindows.forEach { target ->
-            key(target.chat) { ChatWindow(app, target, icon, onClose = { app.platform.closeChatWindow(target.chat) }) }
         }
     }
 }
@@ -252,6 +271,11 @@ private fun useBundledCore() {
     }
 }
 
+/** Windows' accent colour, as its registry has it (0xAABBGGRR). */
+private fun windowsAccentColor(): Int? = runCatching {
+    Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\DWM", "AccentColor")
+}.getOrNull()
+
 internal fun java.awt.Window.isMinimized() = this is java.awt.Frame && extendedState and java.awt.Frame.ICONIFIED != 0
 
 internal fun java.awt.Window.restore() {
@@ -261,4 +285,4 @@ internal fun java.awt.Window.restore() {
 /** Estuary's mark (the website's icon), for the window, the taskbar, the tray and notifications. */
 internal fun estuaryIcon(): Painter =
     checkNotNull(DesktopApp::class.java.getResourceAsStream("/estuary.svg")) { "estuary.svg missing" }
-        .use { loadSvgPainter(it, Density(1f)) }
+        .use { it.readBytes().decodeToSvgPainter(Density(1f)) }

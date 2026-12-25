@@ -77,6 +77,7 @@ async fn save(client: &Client, target: Target<'_>, pack: Map<String, Value>) -> 
                 .map_err(failed("cannot save the room's pack"))?;
         }
     }
+    super::extras::forget_packs();
     Ok(())
 }
 
@@ -252,6 +253,7 @@ pub(super) async fn use_everywhere(client: &Client, room: &RoomId, on: bool) -> 
         )
         .await
         .map_err(failed("cannot save your packs"))?;
+    super::extras::forget_packs();
     Ok(())
 }
 

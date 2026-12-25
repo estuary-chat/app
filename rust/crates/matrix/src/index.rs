@@ -561,7 +561,7 @@ pub(super) async fn run(client: Client, index: MessageIndex) {
 }
 
 /// Updates were missed: go through every room.
-fn all_rooms(client: &Client, dirty: &mut HashSet<OwnedRoomId>) {
+pub(super) fn all_rooms(client: &Client, dirty: &mut HashSet<OwnedRoomId>) {
     dirty.extend(client.joined_rooms().iter().map(|r| r.room_id().to_owned()));
 }
 

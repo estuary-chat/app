@@ -25,7 +25,7 @@ interface ChatNotifications<I : Any> {
         chatIcon: I? = null,
     )
 
-    /** Takes the chat's notification away (unless something else, like a bubble, needs it). */
+    /** Takes the chat's notification away; one a bubble needs is hidden instead. */
     fun cancelUnlessBubbled(target: ChatTarget)
 
     /** The chats whose notifications are still up from an earlier run of the app. */

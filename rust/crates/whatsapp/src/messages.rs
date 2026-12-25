@@ -326,6 +326,25 @@ const MIGRATIONS: &[&str] = &[
         message BLOB NOT NULL
     ) WITHOUT ROWID;
 ",
+    r"
+    -- 0.10.0: when the user left a group or was removed from it (Unix ms); null while they're in
+    -- it.
+    ALTER TABLE chats ADD COLUMN left_ms INTEGER;
+    -- The post (a community announcement's id) a message answers. Such a message shows under the
+    -- post, not in the chat.
+    ALTER TABLE messages ADD COLUMN thread_root TEXT;
+    CREATE INDEX messages_by_thread ON messages (chat, thread_root, timestamp_ms)
+        WHERE thread_root IS NOT NULL;
+    -- Most lookups go by a message's chat and id alone.
+    CREATE INDEX messages_by_id ON messages (chat, id);
+    -- receipt_pending: 1 = unread, 2 = read here with its receipt still to send, 0 = nothing to
+    -- send. Queries must use this same expression.
+    CREATE INDEX messages_by_receipt ON messages (chat) WHERE receipt_pending <> 0;
+    -- The user's messages on their way.
+    CREATE INDEX messages_sending ON messages (chat) WHERE from_me = 1 AND status = 0;
+    -- Groups left before are found by fetching the list of groups again.
+    DELETE FROM meta WHERE key = 'groups_synced_ms';
+",
 ];
 
 /// The link preview a text message came with.
@@ -337,8 +356,79 @@ pub(crate) struct StoredLinkPreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) description: Option<String>,
     /// A small JPEG of the page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "base64_bytes")]
     pub(crate) thumbnail: Option<Vec<u8>>,
+}
+
+/// Bytes in a message's JSON, as base64. serde writes them as a list of numbers, about three
+/// times as long, which is what Estuary stored before 0.10.0 and is still read.
+mod base64_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Base64(String),
+        Numbers(Vec<u8>),
+    }
+
+    #[allow(clippy::ref_option)] // The signature serde's `with` calls.
+    pub(super) fn serialize<S: Serializer>(
+        bytes: &Option<Vec<u8>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => serializer.serialize_some(&encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    /// Text that isn't base64 gives no bytes, rather than a message that can't be read.
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<u8>>, D::Error> {
+        Ok(match Option::<Stored>::deserialize(deserializer)? {
+            Some(Stored::Base64(text)) => decode(&text),
+            Some(Stored::Numbers(bytes)) => Some(bytes),
+            None => None,
+        })
+    }
+
+    fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            // Up to three bytes, at the top of 24 bits: four characters of 6 bits each.
+            let bits = (0..3).fold(0_u32, |bits, i| {
+                (bits << 8) | u32::from(chunk.get(i).copied().unwrap_or(0))
+            });
+            for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+                out.push(if i <= chunk.len() {
+                    char::from(ALPHABET[(bits >> shift) as usize & 63])
+                } else {
+                    '='
+                });
+            }
+        }
+        out
+    }
+
+    fn decode(text: &str) -> Option<Vec<u8>> {
+        let text = text.trim_end_matches('=');
+        let mut out = Vec::with_capacity(text.len() * 3 / 4);
+        let (mut bits, mut held) = (0_u32, 0_u32);
+        for byte in text.bytes() {
+            let value = ALPHABET.iter().position(|c| *c == byte)?;
+            bits = (bits << 6) | u32::try_from(value).ok()?;
+            held += 6;
+            if held >= 8 {
+                held -= 8;
+                out.push((bits >> held).to_le_bytes()[0]);
+            }
+        }
+        Some(out)
+    }
 }
 
 /// A shared contact card as stored.
@@ -852,6 +942,10 @@ pub(crate) struct NewMessage {
     pub(crate) reply_to: Option<StoredReply>,
     /// WhatsApp's forwarding score: how often the message was forwarded, 0 if it wasn't.
     pub(crate) forwarded: u32,
+    /// The post this answers (a community announcement's id). An answer is kept out of the chat
+    /// itself: it shows under its post, and leaves the chat's preview, time and unread count
+    /// alone.
+    pub(crate) thread_root: Option<String>,
 }
 
 /// What [`MessageStore::insert`] did.
@@ -886,6 +980,26 @@ pub(crate) struct MessageRow {
     pub(crate) reply_sender_name: Option<String>,
     /// Forwarding score, 0 if it wasn't forwarded (see [`NewMessage::forwarded`]).
     pub(crate) forwarded: u32,
+    /// The post it answers (see [`NewMessage::thread_root`]).
+    pub(crate) thread_root: Option<String>,
+}
+
+/// The answers to a post, as the post shows them in its chat.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ThreadRow {
+    /// The post's id.
+    pub(crate) root: String,
+    pub(crate) replies: u32,
+    pub(crate) latest: MessageRow,
+}
+
+/// Someone looked up by [`MessageStore::people`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PersonRow {
+    /// Identity id.
+    pub(crate) id: String,
+    /// Phone-contact, address-book or push name.
+    pub(crate) name: Option<String>,
 }
 
 /// One person's vote in a poll.
@@ -920,6 +1034,8 @@ pub(crate) struct ChatRow {
     pub(crate) muted_until_ms: Option<i64>,
     /// A WhatsApp channel the user follows.
     pub(crate) is_channel: bool,
+    /// A group the user left or was removed from.
+    pub(crate) has_left: bool,
     pub(crate) latest: Option<MessageRow>,
 }
 
@@ -1005,8 +1121,24 @@ pub(crate) struct ImportedChat {
     pub(crate) expiries: Vec<(String, i64)>,
 }
 
-/// A read receipt to send: `(wire chat, wire sender, message id)`.
-pub(crate) type PendingReceipt = (String, String, String);
+/// A message read here whose read receipt is still to send.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DueReceipt {
+    pub(crate) chat: String,
+    pub(crate) id: String,
+    /// The chat and sender as WhatsApp addressed them.
+    pub(crate) wire_chat: String,
+    pub(crate) wire_sender: String,
+}
+
+/// Where the user read a chat, which says who sends its read receipts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadOn {
+    /// Here: the receipts wait in the store until they're sent (see [`DueReceipt`]).
+    ThisDevice,
+    /// On another of the user's devices, which sent them.
+    AnotherDevice,
+}
 
 /// Set once the group messages Estuary 0.2.0 stored twice were cleaned up.
 const META_SENDERLESS_COPIES: &str = "senderless_copies_dropped";
@@ -1100,8 +1232,43 @@ impl MessageStore {
         Ok(id)
     }
 
-    /// Stores a message and updates its chat. `counts_as_unread`: an incoming message the user
-    /// hasn't seen.
+    /// [`Self::resolve`] for many people at once (each by their forms), with their names: one
+    /// call to the database, however many members a group has. In the order asked.
+    pub(crate) async fn people(
+        &self,
+        people: Vec<Vec<String>>,
+    ) -> Result<Vec<PersonRow>, CoreError> {
+        let (found, any_merged) = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let mut found = Vec::with_capacity(people.len());
+                let mut any_merged = false;
+                {
+                    let mut name_of = tx.prepare_cached(
+                        "SELECT COALESCE(phonebook_name, full_name, push_name) FROM contacts
+                         WHERE jid = ?1",
+                    )?;
+                    for forms in &people {
+                        let (id, merged) = resolve_tx(&tx, forms)?;
+                        any_merged |= !merged.is_empty();
+                        let name = name_of.query_row([&id], |r| r.get(0)).optional()?.flatten();
+                        found.push(PersonRow { id, name });
+                    }
+                }
+                tx.commit()?;
+                Ok((found, any_merged))
+            })
+            .await?;
+        if any_merged {
+            // Chats and senders may have merged anywhere.
+            self.changed("");
+        }
+        Ok(found)
+    }
+
+    /// Stores a message and updates its chat (an answer to a post only shows under its post).
+    /// `counts_as_unread`: an incoming message the user hasn't seen.
     pub(crate) async fn insert(
         &self,
         message: NewMessage,
@@ -1112,14 +1279,15 @@ impl MessageStore {
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let outcome = insert_tx(&tx, &message, counts_as_unread)?;
+                let answer = message.thread_root.is_some();
+                let outcome = insert_tx(&tx, &message, counts_as_unread && !answer)?;
                 // Group events (see `StoredBody::Group`) leave the chat as it was, and so does a
                 // scheduled message's placeholder: the chat moves up, unread, when it's revealed.
                 let event = matches!(
                     message.body,
                     StoredBody::Group { .. } | StoredBody::Scheduled { .. }
                 );
-                if matches!(outcome, Inserted::New | Inserted::Revealed) && !event {
+                if matches!(outcome, Inserted::New | Inserted::Revealed) && !event && !answer {
                     touch_chat(&tx, &message.chat, message.is_group, message.timestamp_ms)?;
                     if counts_as_unread {
                         tx.execute(
@@ -1127,8 +1295,13 @@ impl MessageStore {
                             [&message.chat],
                         )?;
                     } else if message.from_me {
-                        // Answered (from here or another device): the chat has been read.
-                        clear_unread(&tx, &message.chat)?;
+                        // Written in: the chat has been read, on the device that sent it.
+                        let read_on = if message.status == Status::Sending {
+                            ReadOn::ThisDevice
+                        } else {
+                            ReadOn::AnotherDevice
+                        };
+                        clear_unread(&tx, &message.chat, read_on)?;
                     }
                 }
                 tx.commit()?;
@@ -1234,7 +1407,8 @@ impl MessageStore {
                         if matches!(
                             insert_tx(&tx, &message, false)?,
                             Inserted::New | Inserted::Revealed
-                        ) {
+                        ) && message.thread_root.is_none()
+                        {
                             touch_chat(&tx, &jid, chat.is_group, message.timestamp_ms)?;
                         }
                     }
@@ -1275,37 +1449,6 @@ impl MessageStore {
                        AND (status < ?3 OR status = -1 OR ?3 = -1)",
                     params![chat_owned, id, status as i64, error],
                 )
-            })
-            .await?;
-        if changed > 0 {
-            self.changed(chat);
-        }
-        Ok(())
-    }
-
-    /// Applies a receipt for our messages `ids` in `chat`.
-    pub(crate) async fn apply_receipt(
-        &self,
-        chat: &str,
-        ids: Vec<String>,
-        status: Status,
-    ) -> Result<(), CoreError> {
-        let chat_owned = chat.to_owned();
-        let changed = self
-            .db
-            .call(move |conn| {
-                let tx = conn.transaction()?;
-                let mut changed = 0;
-                for id in &ids {
-                    changed += tx.execute(
-                        "UPDATE messages SET status = ?3
-                         WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status >= 0
-                           AND status < ?3",
-                        params![chat_owned, id, status as i64],
-                    )?;
-                }
-                tx.commit()?;
-                Ok(changed)
             })
             .await?;
         if changed > 0 {
@@ -1359,30 +1502,74 @@ impl MessageStore {
         Ok(changed > 0)
     }
 
-    /// Marks the chat read; returns the read receipts still to send for it.
-    pub(crate) async fn mark_read(&self, chat: &str) -> Result<Vec<PendingReceipt>, CoreError> {
+    /// Marks the chat read here. Its count goes at once; the read receipts it owes wait in the
+    /// store until they're sent ([`Self::due_receipts`]), so none is lost while offline.
+    pub(crate) async fn mark_read(&self, chat: &str) -> Result<(), CoreError> {
+        self.read_on(chat, ReadOn::ThisDevice).await
+    }
+
+    /// Marks the chat read: it was on another of the user's devices, which sent its receipts.
+    pub(crate) async fn mark_read_elsewhere(&self, chat: &str) -> Result<(), CoreError> {
+        self.read_on(chat, ReadOn::AnotherDevice).await
+    }
+
+    async fn read_on(&self, chat: &str, device: ReadOn) -> Result<(), CoreError> {
         let chat_owned = chat.to_owned();
-        let (pending, changed) = self
+        let changed = self
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
-                let pending = {
-                    let mut stmt = tx.prepare(
-                        "SELECT wire_chat, wire_sender, id FROM messages
-                         WHERE chat = ?1 AND receipt_pending = 1",
-                    )?;
-                    stmt.query_map([&chat_owned], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                        .collect::<rusqlite::Result<Vec<PendingReceipt>>>()?
-                };
-                let changed = clear_unread(&tx, &chat_owned)?;
+                let changed = clear_unread(&tx, &chat_owned, device)?;
                 tx.commit()?;
-                Ok((pending, changed))
+                Ok(changed)
             })
             .await?;
         if changed {
             self.changed(chat);
         }
-        Ok(pending)
+        Ok(())
+    }
+
+    /// The read receipts still to send, of every chat, oldest message first.
+    pub(crate) async fn due_receipts(&self) -> Result<Vec<DueReceipt>, CoreError> {
+        self.db
+            .call(|conn| {
+                let mut stmt = conn.prepare_cached(
+                    // messages_by_receipt: the same expression.
+                    "SELECT chat, id, wire_chat, wire_sender FROM messages
+                     WHERE receipt_pending <> 0 AND receipt_pending = 2
+                     ORDER BY timestamp_ms, rowid",
+                )?;
+                stmt.query_map([], |r| {
+                    Ok(DueReceipt {
+                        chat: r.get(0)?,
+                        id: r.get(1)?,
+                        wire_chat: r.get(2)?,
+                        wire_sender: r.get(3)?,
+                    })
+                })?
+                .collect()
+            })
+            .await
+    }
+
+    /// The read receipts of `sent` went out (or never can).
+    pub(crate) async fn receipts_sent(&self, sent: Vec<DueReceipt>) -> Result<(), CoreError> {
+        self.db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                {
+                    let mut done = tx.prepare_cached(
+                        "UPDATE messages SET receipt_pending = 0
+                         WHERE chat = ?1 AND id = ?2 AND receipt_pending = 2",
+                    )?;
+                    for receipt in &sent {
+                        done.execute([&receipt.chat, &receipt.id])?;
+                    }
+                }
+                tx.commit()
+            })
+            .await
     }
 
     /// Makes sure a chat exists (starting a new conversation).
@@ -1472,7 +1659,8 @@ impl MessageStore {
         let jid = jid.to_owned();
         self.db
             .call(move |conn| {
-                conn.query_row(&format!("{CHAT_QUERY} WHERE c.jid = ?1"), [&jid], chat_row)
+                conn.prepare_cached(&format!("{CHAT_QUERY} WHERE c.jid = ?1"))?
+                    .query_row([&jid], chat_row)
                     .optional()?
                     .map(|row| with_latest(conn, row))
                     .transpose()
@@ -1492,7 +1680,7 @@ impl MessageStore {
                     } else {
                         "AND NOT c.is_channel"
                     };
-                    let mut stmt = conn.prepare(&format!(
+                    let mut stmt = conn.prepare_cached(&format!(
                         "{CHAT_QUERY} WHERE c.jid NOT IN (SELECT jid FROM communities) {channels}
                          ORDER BY c.last_activity_ms IS NULL,
                                                c.last_activity_ms DESC LIMIT ?1"
@@ -1506,25 +1694,28 @@ impl MessageStore {
     }
 
     /// Up to `limit` messages older than `before` (`(timestamp, rowid)`; `None`: the newest),
-    /// oldest first, and whether older ones exist.
+    /// oldest first, and whether older ones exist. `thread`: of that post and its answers;
+    /// without, of the chat itself, which leaves answers out.
     pub(crate) async fn page(
         &self,
         chat: &str,
+        thread: Option<&str>,
         before: Option<(i64, i64)>,
         limit: usize,
     ) -> Result<(Vec<MessageRow>, bool), CoreError> {
-        let chat = chat.to_owned();
+        let (chat, thread) = (chat.to_owned(), thread.map(ToOwned::to_owned));
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.db
             .call(move |conn| {
                 let (ts, rowid) = before.unwrap_or((i64::MAX, i64::MAX));
-                let mut stmt = conn.prepare(&format!(
-                    "{MESSAGE_QUERY} WHERE m.chat = ?1
-                       AND (m.timestamp_ms < ?2 OR (m.timestamp_ms = ?2 AND m.rowid < ?3))
-                     ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?4"
+                let mut stmt = conn.prepare_cached(&format!(
+                    "{MESSAGE_QUERY} WHERE {}
+                       AND (m.timestamp_ms < ?3 OR (m.timestamp_ms = ?3 AND m.rowid < ?4))
+                     ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?5",
+                    timeline_scope(thread.is_some())
                 ))?;
                 let mut rows: Vec<MessageRow> = stmt
-                    .query_map(params![chat, ts, rowid, limit + 1], message_row)?
+                    .query_map(params![chat, thread, ts, rowid, limit + 1], message_row)?
                     .collect::<rusqlite::Result<_>>()?;
                 let more = rows.len() > usize::try_from(limit).unwrap_or(usize::MAX);
                 rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -1534,22 +1725,95 @@ impl MessageStore {
             .await
     }
 
-    /// All messages of the chat at or after `from` (timestamp, rowid), oldest first.
+    /// All messages of the chat (or of `thread` in it, as in [`Self::page`]) at or after `from`
+    /// (timestamp, rowid), oldest first.
     pub(crate) async fn since(
         &self,
         chat: &str,
+        thread: Option<&str>,
         from: (i64, i64),
     ) -> Result<Vec<MessageRow>, CoreError> {
-        let chat = chat.to_owned();
+        let (chat, thread) = (chat.to_owned(), thread.map(ToOwned::to_owned));
         self.db
             .call(move |conn| {
-                let mut stmt = conn.prepare(&format!(
-                    "{MESSAGE_QUERY} WHERE m.chat = ?1
-                       AND (m.timestamp_ms > ?2 OR (m.timestamp_ms = ?2 AND m.rowid >= ?3))
-                     ORDER BY m.timestamp_ms, m.rowid"
+                let mut stmt = conn.prepare_cached(&format!(
+                    "{MESSAGE_QUERY} WHERE {}
+                       AND (m.timestamp_ms > ?3 OR (m.timestamp_ms = ?3 AND m.rowid >= ?4))
+                     ORDER BY m.timestamp_ms, m.rowid",
+                    timeline_scope(thread.is_some())
                 ))?;
-                stmt.query_map(params![chat, from.0, from.1], message_row)?
+                stmt.query_map(params![chat, thread, from.0, from.1], message_row)?
                     .collect()
+            })
+            .await
+    }
+
+    /// What was answered to posts `ids` of `chat`: those with answers, with how many and the
+    /// latest. Deleted answers and ones that couldn't be sent don't count.
+    pub(crate) async fn threads(
+        &self,
+        chat: &str,
+        ids: Vec<String>,
+    ) -> Result<Vec<ThreadRow>, CoreError> {
+        const COUNTED: &str = "m.status <> -1 AND json_extract(m.body, '$.type') <> 'revoked'";
+        let chat = chat.to_owned();
+        let ids = serde_json::to_string(&ids).map_err(|e| CoreError::storage(e.to_string()))?;
+        self.db
+            .call(move |conn| {
+                let counts = conn
+                    .prepare_cached(&format!(
+                        "SELECT m.thread_root, COUNT(*) FROM messages m
+                         WHERE m.chat = ?1 AND m.thread_root IS NOT NULL
+                           AND m.thread_root IN (SELECT value FROM json_each(?2)) AND {COUNTED}
+                         GROUP BY m.thread_root"
+                    ))?
+                    .query_map(params![chat, ids], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, u32)>>>()?;
+                let mut latest = conn.prepare_cached(&format!(
+                    "{MESSAGE_QUERY} WHERE m.chat = ?1 AND m.thread_root = ?2 AND {COUNTED}
+                     ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
+                ))?;
+                counts
+                    .into_iter()
+                    .map(|(root, replies)| {
+                        let latest = latest.query_row([&chat, &root], message_row)?;
+                        Ok(ThreadRow { root, replies, latest })
+                    })
+                    .collect()
+            })
+            .await
+    }
+
+    /// Whether message `id` of `chat` has answers under it.
+    pub(crate) async fn has_answers(&self, chat: &str, id: &str) -> Result<bool, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM messages WHERE chat = ?1 AND thread_root = ?2)",
+                    [chat, id],
+                    |r| r.get(0),
+                )
+            })
+            .await
+    }
+
+    /// The post message `id` of `chat` answers, if it's an answer.
+    pub(crate) async fn thread_root(
+        &self,
+        chat: &str,
+        id: &str,
+    ) -> Result<Option<String>, CoreError> {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT thread_root FROM messages
+                     WHERE chat = ?1 AND id = ?2 AND thread_root IS NOT NULL LIMIT 1",
+                    [chat, id],
+                    |r| r.get(0),
+                )
+                .optional()
             })
             .await
     }
@@ -1613,8 +1877,6 @@ impl MessageStore {
             .await
     }
 
-    /// Sets a chat's pinned and/or archived flag (from the phone, or our own change).
-    /// The oldest stored message of `chat`: (wire chat JID, id, from me, timestamp).
     /// `(chat, id)` of every message with a file.
     pub(crate) async fn media_ids(&self) -> Result<Vec<(String, String)>, CoreError> {
         self.db
@@ -1625,6 +1887,8 @@ impl MessageStore {
             .await
     }
 
+    /// The oldest stored message of `chat`: (wire chat JID, id, from me, timestamp). Answers to
+    /// posts don't count: the phone goes back from the chat's own messages.
     pub(crate) async fn oldest(
         &self,
         chat: &str,
@@ -1633,7 +1897,8 @@ impl MessageStore {
         self.db
             .call(move |conn| {
                 conn.query_row(
-                    "SELECT wire_chat, id, from_me, timestamp_ms FROM messages WHERE chat = ?1
+                    "SELECT wire_chat, id, from_me, timestamp_ms FROM messages
+                     WHERE chat = ?1 AND thread_root IS NULL
                      ORDER BY timestamp_ms, rowid LIMIT 1",
                     [chat],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -1806,7 +2071,7 @@ impl MessageStore {
                 let mut stmt = conn.prepare(
                     "SELECT id, from_me, wire_sender, json_extract(body, '$.text'), timestamp_ms
                      FROM messages
-                     WHERE chat = ?1 AND timestamp_ms >= ?2
+                     WHERE chat = ?1 AND timestamp_ms >= ?2 AND thread_root IS NULL
                        AND json_extract(body, '$.type') = 'text'
                        AND json_extract(body, '$.expires_ms') IS NULL
                        AND status IN (1, 2, 3, 10)
@@ -1943,7 +2208,8 @@ impl MessageStore {
         self.db
             .call(move |conn| {
                 let mut stmt = conn.prepare(&format!(
-                    "{MESSAGE_QUERY} WHERE m.chat = ?1 AND m.timestamp_ms < ?2 AND {condition}
+                    "{MESSAGE_QUERY} WHERE m.chat = ?1 AND m.timestamp_ms < ?2
+                       AND m.thread_root IS NULL AND {condition}
                      ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT ?3"
                 ))?;
                 stmt.query_map(
@@ -1955,11 +2221,36 @@ impl MessageStore {
             .await
     }
 
-    /// Records the groups we're in (names, communities and which community each belongs to).
-    pub(crate) async fn set_groups(&self, groups: Vec<GroupInfo>) -> Result<(), CoreError> {
+    /// Records the groups we're in (names, communities and which community each belongs to):
+    /// the server's whole list, asked for at `asked_ms`. A group we have that isn't in it was
+    /// left, unless it's one of `joined_since` (joined while the list was on its way). An empty
+    /// list says nothing about that: it's more likely a failed answer.
+    pub(crate) async fn set_groups(
+        &self,
+        groups: Vec<GroupInfo>,
+        asked_ms: i64,
+        joined_since: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let to_json =
+            |ids: &[&str]| serde_json::to_string(ids).map_err(|e| CoreError::storage(e.to_string()));
+        let listed: Vec<&str> = groups.iter().map(|g| g.jid.as_str()).collect();
+        let listed_json = to_json(&listed)?;
+        let present: Vec<&str> =
+            listed.iter().copied().chain(joined_since.iter().map(String::as_str)).collect();
+        let present_json = to_json(&present)?;
         self.db
             .call(move |conn| {
                 let tx = conn.transaction()?;
+                if !groups.is_empty() {
+                    // Before the communities are replaced: one just left isn't a group chat.
+                    mark_left_tx(&tx, &present_json, asked_ms)?;
+                    // Left after the list was asked for: it may still name the group.
+                    tx.execute(
+                        "UPDATE chats SET left_ms = NULL
+                         WHERE left_ms <= ?2 AND jid IN (SELECT value FROM json_each(?1))",
+                        params![listed_json, asked_ms],
+                    )?;
+                }
                 tx.execute("DELETE FROM communities", [])?;
                 for group in &groups {
                     if group.is_community {
@@ -1990,6 +2281,50 @@ impl MessageStore {
             .await?;
         self.changed("");
         Ok(())
+    }
+
+    /// Records that the user left group `chat` or was removed from it (`at_ms`), or that they're
+    /// in it again (`None`). Communities themselves and channels are never marked. The first
+    /// time kept is when they left. Returns whether that changed anything.
+    pub(crate) async fn set_left(
+        &self,
+        chat: &str,
+        at_ms: Option<i64>,
+    ) -> Result<bool, CoreError> {
+        let chat_owned = chat.to_owned();
+        let changed = self
+            .db
+            .call(move |conn| match at_ms {
+                Some(at_ms) => conn.execute(
+                    "UPDATE chats SET left_ms = ?2
+                     WHERE jid = ?1 AND left_ms IS NULL AND is_group AND NOT is_channel
+                       AND jid NOT IN (SELECT jid FROM communities)",
+                    params![chat_owned, at_ms],
+                ),
+                None => conn.execute(
+                    "UPDATE chats SET left_ms = NULL WHERE jid = ?1 AND left_ms IS NOT NULL",
+                    [chat_owned],
+                ),
+            })
+            .await?;
+        if changed > 0 {
+            self.changed(chat);
+        }
+        Ok(changed > 0)
+    }
+
+    /// When the user left group `chat` or was removed from it (Unix ms); `None` while they're in
+    /// it, and for every other chat.
+    pub(crate) async fn left_ms(&self, chat: &str) -> Result<Option<i64>, CoreError> {
+        let chat = chat.to_owned();
+        self.db
+            .call(move |conn| {
+                conn.prepare_cached("SELECT left_ms FROM chats WHERE jid = ?1")?
+                    .query_row([chat], |r| r.get(0))
+                    .optional()
+                    .map(Option::flatten)
+            })
+            .await
     }
 
     /// Ids of people we only know by LID (no phone number yet), whose names can't be matched
@@ -2105,7 +2440,8 @@ impl MessageStore {
         Ok(split)
     }
 
-    /// Records that `reader` read messages `ids` of `chat` (the first time counts).
+    /// Records that `reader` read messages `ids` of `chat` (the first time counts), which makes
+    /// ours among them read.
     pub(crate) async fn add_read_receipts(
         &self,
         chat: &str,
@@ -2114,22 +2450,28 @@ impl MessageStore {
         timestamp_ms: i64,
     ) -> Result<(), CoreError> {
         let chat_owned = chat.to_owned();
-        self.db
+        let changed = self
+            .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
+                let mut changed = 0;
                 {
                     let mut insert = tx.prepare_cached(
                         "INSERT OR IGNORE INTO receipts (chat, id, reader, timestamp_ms)
                          VALUES (?1, ?2, ?3, ?4)",
                     )?;
                     for id in &ids {
-                        insert.execute(params![chat_owned, id, reader, timestamp_ms])?;
+                        changed += insert.execute(params![chat_owned, id, reader, timestamp_ms])?;
                     }
                 }
-                tx.commit()
+                changed += raise_status(&tx, &chat_owned, &ids, Status::Read)?;
+                tx.commit()?;
+                Ok(changed)
             })
             .await?;
-        self.changed(chat);
+        if changed > 0 {
+            self.changed(chat);
+        }
         Ok(())
     }
 
@@ -2165,7 +2507,9 @@ impl MessageStore {
             .await
     }
 
-    /// Records that messages `ids` of `chat` reached `recipient` (the first time counts).
+    /// Records that messages `ids` of `chat` reached `recipient` (the first time counts), which
+    /// makes ours among them delivered. Who they reached only shows in "Message info", so only
+    /// that is a change to the chat.
     pub(crate) async fn add_deliveries(
         &self,
         chat: &str,
@@ -2173,8 +2517,9 @@ impl MessageStore {
         recipient: String,
         timestamp_ms: i64,
     ) -> Result<(), CoreError> {
-        let chat = chat.to_owned();
-        self.db
+        let chat_owned = chat.to_owned();
+        let changed = self
+            .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 {
@@ -2183,12 +2528,18 @@ impl MessageStore {
                          VALUES (?1, ?2, ?3, ?4)",
                     )?;
                     for id in &ids {
-                        insert.execute(params![chat, id, recipient, timestamp_ms])?;
+                        insert.execute(params![chat_owned, id, recipient, timestamp_ms])?;
                     }
                 }
-                tx.commit()
+                let changed = raise_status(&tx, &chat_owned, &ids, Status::Delivered)?;
+                tx.commit()?;
+                Ok(changed)
             })
-            .await
+            .await?;
+        if changed > 0 {
+            self.changed(chat);
+        }
+        Ok(())
     }
 
     /// When message `id` of `chat` was sent and last edited, and who it reached and who read it
@@ -2428,15 +2779,15 @@ impl MessageStore {
             .await
     }
 
-    /// Removes a message (one that failed to send).
+    /// Removes a message (one that failed to send), and the answers to it, which showed nowhere
+    /// else.
     pub(crate) async fn delete_message(&self, chat: &str, id: &str) -> Result<(), CoreError> {
         let (chat_owned, id) = (chat.to_owned(), id.to_owned());
         self.db
             .call(move |conn| {
-                conn.execute(
-                    "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
-                    params![chat_owned, id],
-                )
+                let tx = conn.transaction()?;
+                delete_message_tx(&tx, &chat_owned, &id)?;
+                tx.commit()
             })
             .await?;
         self.changed(chat);
@@ -2461,6 +2812,12 @@ impl MessageStore {
                 let mut gone = tx.execute(
                     "DELETE FROM messages WHERE chat = ?1 AND timestamp_ms <= ?2",
                     params![chat, upto_ms],
+                )?;
+                // Answers to posts that went show nowhere any more.
+                gone += tx.execute(
+                    "DELETE FROM messages WHERE chat = ?1 AND thread_root IS NOT NULL
+                       AND thread_root NOT IN (SELECT id FROM messages WHERE chat = ?1)",
+                    [chat],
                 )?;
                 // What belonged to the messages deleted.
                 for (table, column) in [
@@ -3174,7 +3531,7 @@ impl MessageStore {
             .await
     }
 
-    /// Records one group we just joined or created.
+    /// Records one group we just joined or created (or are in again).
     pub(crate) async fn add_group(
         &self,
         jid: &str,
@@ -3192,7 +3549,8 @@ impl MessageStore {
                     "INSERT INTO chats (jid, name, is_group, parent) VALUES (?1, ?2, 1, ?3)
                      ON CONFLICT (jid) DO UPDATE SET
                          name = COALESCE(excluded.name, chats.name),
-                         parent = COALESCE(excluded.parent, chats.parent)",
+                         parent = COALESCE(excluded.parent, chats.parent),
+                         left_ms = NULL",
                     params![jid_owned, name, parent],
                 )
             })
@@ -3218,13 +3576,14 @@ impl MessageStore {
             .await
     }
 
-    /// Communities we're in, with the groups of each that we're in.
+    /// Communities we're in, with the groups of each that we're in (not those left).
     pub(crate) async fn communities(&self) -> Result<Vec<CommunityRow>, CoreError> {
         self.db
             .call(|conn| {
                 let mut stmt = conn.prepare_cached(
                     "SELECT m.jid, m.name, m.member_count,
-                            (SELECT json_group_array(c.jid) FROM chats c WHERE c.parent = m.jid)
+                            (SELECT json_group_array(c.jid) FROM chats c
+                             WHERE c.parent = m.jid AND c.left_ms IS NULL)
                      FROM communities m ORDER BY lower(m.name), m.jid",
                 )?;
                 stmt.query_map([], |row| {
@@ -3339,7 +3698,6 @@ impl MessageStore {
             .map(drop)
     }
 
-    /// Deletes all chats, messages and contacts (relinking a different phone number).
     /// Replaces the phone's contacts: `(phone-number JID, name)`. Returns whether anything
     /// changed.
     pub(crate) async fn set_phonebook(
@@ -3392,6 +3750,8 @@ impl MessageStore {
         Ok(changed)
     }
 
+    /// Deletes all chats, messages and contacts (relinking a different phone number), and when
+    /// the old number's groups and the like were last fetched, so the new one's are at once.
     pub(crate) async fn clear(&self) -> Result<(), CoreError> {
         self.db
             .call(|conn| {
@@ -3400,7 +3760,8 @@ impl MessageStore {
                      DELETE FROM reactions; DELETE FROM poll_votes; DELETE FROM pins;
                      DELETE FROM edits; DELETE FROM deliveries; DELETE FROM pending_revokes;
                      DELETE FROM identities;
-                     DELETE FROM meta WHERE key LIKE 'timer:%' OR key = 'default_timer';",
+                     DELETE FROM meta WHERE key LIKE 'timer:%' OR key = 'default_timer'
+                         OR key LIKE '%\\_synced\\_ms' ESCAPE '\\';",
                 )
             })
             .await?;
@@ -3419,9 +3780,7 @@ impl MessageStore {
 pub(crate) const META_DEFAULT_TIMER: &str = "default_timer";
 
 impl MessageStore {
-    /// The disappearing-messages timer of `chat` (seconds, 0: off) and when it was set (Unix
-    /// ms); `None` if nothing is known about it.
-    /// Counts an unread message in [chat] that mentions the user (cleared when the chat is read).
+    /// Counts an unread message in `chat` that mentions the user (cleared when the chat is read).
     pub(crate) async fn add_mention(&self, chat: &str) -> Result<(), CoreError> {
         let jid = chat.to_owned();
         self.db
@@ -3436,6 +3795,8 @@ impl MessageStore {
         Ok(())
     }
 
+    /// The disappearing-messages timer of `chat` (seconds, 0: off) and when it was set (Unix
+    /// ms); `None` if nothing is known about it.
     pub(crate) async fn chat_timer(&self, chat: &str) -> Result<Option<(u32, i64)>, CoreError> {
         let key = timer_key(chat);
         self.db
@@ -3499,10 +3860,7 @@ impl MessageStore {
                     .collect::<rusqlite::Result<_>>()?;
                 let mut chats = std::collections::BTreeSet::new();
                 for (chat, id) in expired {
-                    tx.execute(
-                        "DELETE FROM messages WHERE chat = ?1 AND id = ?2",
-                        params![chat, id],
-                    )?;
+                    delete_message_tx(&tx, &chat, &id)?;
                     for sql in [
                         "DELETE FROM reactions WHERE chat = ?1 AND target = ?2",
                         "DELETE FROM receipts WHERE chat = ?1 AND id = ?2",
@@ -3610,30 +3968,71 @@ fn set_timer_tx(
 ) -> rusqlite::Result<bool> {
     let key = timer_key(chat);
     let current = conn
-        .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |r| {
-            r.get::<_, String>(0)
-        })
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([&key], |r| r.get::<_, String>(0))
         .optional()?
         .and_then(|value| parse_timer(&value));
     // A later setting wins.
     if current.is_some_and(|(_, at)| at > set_at_ms) {
         return Ok(false);
     }
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        params![key, format!("{seconds} {set_at_ms}")],
-    )?;
+    )?
+    .execute(params![key, format!("{seconds} {set_at_ms}")])?;
     Ok(current.is_none_or(|(s, _)| s != seconds))
 }
 
 fn set_expiry_tx(conn: &Connection, chat: &str, id: &str, at_ms: i64) -> rusqlite::Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE messages SET body = json_set(body, '$.expires_ms', ?3)
          WHERE chat = ?1 AND id = ?2",
-        params![chat, id, at_ms],
-    )?;
+    )?
+    .execute(params![chat, id, at_ms])?;
     Ok(())
+}
+
+/// Deletes message `id` of `chat` and the answers to it.
+fn delete_message_tx(tx: &Transaction<'_>, chat: &str, id: &str) -> rusqlite::Result<()> {
+    tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?
+        .execute([chat, id])?;
+    tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND thread_root = ?2")?
+        .execute([chat, id])?;
+    Ok(())
+}
+
+/// Our messages `ids` of `chat` got as far as `status` (they never go back). Returns how many
+/// moved.
+fn raise_status(
+    tx: &Transaction<'_>,
+    chat: &str,
+    ids: &[String],
+    status: Status,
+) -> rusqlite::Result<usize> {
+    let mut raise = tx.prepare_cached(
+        "UPDATE messages SET status = ?3
+         WHERE chat = ?1 AND id = ?2 AND from_me = 1 AND status >= 0 AND status < ?3",
+    )?;
+    let mut raised = 0;
+    for id in ids {
+        raised += raise.execute(params![chat, id, status as i64])?;
+    }
+    Ok(raised)
+}
+
+/// Marks the group chats missing from `present` (a JSON list of JIDs) as left at `at_ms`: not
+/// communities themselves (listed as such, or another group's parent) or channels. See
+/// [`MessageStore::set_groups`].
+fn mark_left_tx(tx: &Transaction<'_>, present: &str, at_ms: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE chats SET left_ms = ?2
+         WHERE left_ms IS NULL AND is_group AND NOT is_channel AND jid LIKE '%@g.us'
+           AND jid NOT IN (SELECT value FROM json_each(?1))
+           AND jid NOT IN (SELECT jid FROM communities)
+           AND jid NOT IN (SELECT parent FROM chats WHERE parent IS NOT NULL)",
+        params![present, at_ms],
+    )
 }
 
 /// SQL for the identity id of `?1`, which is an identity id or a JID form of a person.
@@ -3646,7 +4045,7 @@ const CHAT_QUERY: &str =
                                  c.is_group, c.last_activity_ms, c.unread_count, c.pinned,
                                  c.archived, c.marked_unread, c.unread_mentions,
                                  (SELECT u.until_ms FROM mutes u WHERE u.chat = c.jid),
-                                 c.is_channel
+                                 c.is_channel, c.left_ms IS NOT NULL
                           FROM chats c LEFT JOIN contacts k ON k.jid = c.jid";
 
 const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
@@ -3658,8 +4057,21 @@ const MESSAGE_QUERY: &str = "SELECT m.rowid, m.id, m.sender,
                                     m.reply_to,
                                     (SELECT COALESCE(r.phonebook_name, r.full_name, r.push_name) FROM contacts r
                                      WHERE r.jid = json_extract(m.reply_to, '$.sender')),
-                                    m.forwarded
+                                    m.forwarded, m.thread_root
                              FROM messages m LEFT JOIN contacts k ON k.jid = m.sender";
+
+/// SQL for the messages a timeline shows, of chat `?1`. A thread: post `?2` and the answers to
+/// it. The chat itself: everything but answers (`?2` is null, and only named so that both take
+/// the same parameters).
+fn timeline_scope(thread: bool) -> &'static str {
+    if thread {
+        "m.rowid IN (SELECT rowid FROM messages WHERE chat = ?1 AND thread_root = ?2
+                     UNION ALL
+                     SELECT rowid FROM messages WHERE chat = ?1 AND id = ?2)"
+    } else {
+        "m.chat = ?1 AND m.thread_root IS NULL AND ?2 IS NULL"
+    }
+}
 
 /// A LID form ("…@lid", "…@hosted.lid"): each person has one.
 pub(crate) fn is_lid_wire(wire: &str) -> bool {
@@ -3712,46 +4124,44 @@ fn would_join_two_people(
 
 /// See [`MessageStore::resolve`]. Returns the id and the ids merged into it.
 fn resolve_tx(tx: &Transaction<'_>, forms: &[String]) -> rusqlite::Result<(String, Vec<String>)> {
+    let mut id_of = tx.prepare_cached("SELECT id FROM identities WHERE wire = ?1")?;
     let mut found: Vec<String> = Vec::new();
+    let mut all_known = true;
     for form in forms {
-        let id: Option<String> = tx
-            .query_row("SELECT id FROM identities WHERE wire = ?1", [form], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if let Some(id) = id
-            && !found.contains(&id)
-        {
-            found.push(id);
+        let id: Option<String> = id_of.query_row([form], |r| r.get(0)).optional()?;
+        match id {
+            Some(id) if !found.contains(&id) => found.push(id),
+            Some(_) => {}
+            None => all_known = false,
         }
+    }
+    // The usual case, for every message and receipt: known already, so nothing is written.
+    if all_known && found.len() == 1 {
+        return Ok((found.remove(0), Vec::new()));
     }
     if forms.len() > 1 && would_join_two_people(tx, &found, forms)? {
         // Not linked: each form keeps (or gets) a person of its own, and the LID's answers.
         tracing::warn!("WhatsApp: a phone number and a LID of different people were not linked");
         for form in forms {
-            tx.execute(
-                "INSERT OR IGNORE INTO identities (wire, id) VALUES (?1, ?1)",
-                [form],
-            )?;
+            tx.prepare_cached("INSERT OR IGNORE INTO identities (wire, id) VALUES (?1, ?1)")?
+                .execute([form])?;
         }
         let form = forms
             .iter()
             .find(|f| is_lid_wire(f))
             .unwrap_or(&forms[0]);
-        let id = tx.query_row("SELECT id FROM identities WHERE wire = ?1", [form], |r| {
-            r.get(0)
-        })?;
+        let id = id_of.query_row([form], |r| r.get(0))?;
         return Ok((id, Vec::new()));
     }
     let Some(id) = found.first().cloned().or_else(|| forms.first().cloned()) else {
         return Ok((String::new(), Vec::new()));
     };
     for form in forms {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO identities (wire, id) VALUES (?1, ?2)
              ON CONFLICT (wire) DO UPDATE SET id = excluded.id",
-            params![form, id],
-        )?;
+        )?
+        .execute(params![form, id])?;
     }
     let merged: Vec<String> = found.into_iter().skip(1).collect();
     for old in &merged {
@@ -4032,15 +4442,16 @@ fn fill_contact_tx(
     if full_name.is_none() && push_name.is_none() {
         return Ok(false);
     }
-    let changed = conn.execute(
-        "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, ?2, ?3)
-         ON CONFLICT (jid) DO UPDATE SET
-             full_name = COALESCE(contacts.full_name, excluded.full_name),
-             push_name = COALESCE(contacts.push_name, excluded.push_name)
-         WHERE (contacts.full_name IS NULL AND excluded.full_name IS NOT NULL)
-            OR (contacts.push_name IS NULL AND excluded.push_name IS NOT NULL)",
-        params![jid, full_name, push_name],
-    )?;
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, ?2, ?3)
+             ON CONFLICT (jid) DO UPDATE SET
+                 full_name = COALESCE(contacts.full_name, excluded.full_name),
+                 push_name = COALESCE(contacts.push_name, excluded.push_name)
+             WHERE (contacts.full_name IS NULL AND excluded.full_name IS NOT NULL)
+                OR (contacts.push_name IS NULL AND excluded.push_name IS NOT NULL)",
+        )?
+        .execute(params![jid, full_name, push_name])?;
     Ok(changed > 0)
 }
 
@@ -4056,15 +4467,16 @@ fn set_contact_tx(
     full_name: Option<String>,
     push_name: Option<String>,
 ) -> rusqlite::Result<bool> {
-    let changed = conn.execute(
-        "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, ?2, ?3)
-         ON CONFLICT (jid) DO UPDATE SET
-             full_name = COALESCE(excluded.full_name, contacts.full_name),
-             push_name = COALESCE(excluded.push_name, contacts.push_name)
-         WHERE contacts.full_name IS NOT COALESCE(excluded.full_name, contacts.full_name)
-            OR contacts.push_name IS NOT COALESCE(excluded.push_name, contacts.push_name)",
-        params![jid, full_name, push_name],
-    )?;
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO contacts (jid, full_name, push_name) VALUES (?1, ?2, ?3)
+             ON CONFLICT (jid) DO UPDATE SET
+                 full_name = COALESCE(excluded.full_name, contacts.full_name),
+                 push_name = COALESCE(excluded.push_name, contacts.push_name)
+             WHERE contacts.full_name IS NOT COALESCE(excluded.full_name, contacts.full_name)
+                OR contacts.push_name IS NOT COALESCE(excluded.push_name, contacts.push_name)",
+        )?
+        .execute(params![jid, full_name, push_name])?;
     Ok(changed > 0)
 }
 
@@ -4082,12 +4494,9 @@ fn insert_tx(
         .transpose()
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let stored_body = |tx: &Transaction<'_>| {
-        tx.query_row(
-            "SELECT body FROM messages WHERE chat = ?1 AND sender = ?2 AND id = ?3",
-            params![m.chat, m.sender, m.id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
+        tx.prepare_cached("SELECT body FROM messages WHERE chat = ?1 AND sender = ?2 AND id = ?3")?
+            .query_row(params![m.chat, m.sender, m.id], |r| r.get::<_, String>(0))
+            .optional()
     };
     let mut existing = stored_body(tx)?;
     // A group message whose sender wasn't known (history without a participant) is stored with
@@ -4097,21 +4506,19 @@ fn insert_tx(
     if existing.is_none() && m.is_group && !m.from_me {
         if m.sender == m.chat {
             let stored = tx
-                .query_row(
-                    "SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2 LIMIT 1",
-                    params![m.chat, m.id],
-                    |_| Ok(()),
-                )
-                .optional()?;
-            if stored.is_some() {
+                .prepare_cached("SELECT 1 FROM messages WHERE chat = ?1 AND id = ?2 LIMIT 1")?
+                .exists(params![m.chat, m.id])?;
+            if stored {
                 return Ok(Inserted::Duplicate);
             }
         } else {
-            sender_found = tx.execute(
-                "UPDATE messages SET sender = ?2, wire_sender = ?4
-                 WHERE chat = ?1 AND sender = ?1 AND id = ?3",
-                params![m.chat, m.sender, m.id, m.wire_sender],
-            )? > 0;
+            sender_found = tx
+                .prepare_cached(
+                    "UPDATE messages SET sender = ?2, wire_sender = ?4
+                     WHERE chat = ?1 AND sender = ?1 AND id = ?3",
+                )?
+                .execute(params![m.chat, m.sender, m.id, m.wire_sender])?
+                > 0;
             if sender_found {
                 existing = stored_body(tx)?;
             }
@@ -4119,28 +4526,29 @@ fn insert_tx(
     }
     match existing {
         None => {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO messages
                      (chat, id, sender, sender_name, from_me, timestamp_ms, body, media, status,
-                      wire_chat, wire_sender, receipt_pending, reply_to, forwarded)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    m.chat,
-                    m.id,
-                    m.sender,
-                    m.sender_name,
-                    m.from_me,
-                    m.timestamp_ms,
-                    body,
-                    m.media,
-                    m.status as i64,
-                    m.wire_chat,
-                    m.wire_sender,
-                    receipt_pending,
-                    reply_to,
-                    m.forwarded
-                ],
-            )?;
+                      wire_chat, wire_sender, receipt_pending, reply_to, forwarded, thread_root)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            )?
+            .execute(params![
+                m.chat,
+                m.id,
+                m.sender,
+                m.sender_name,
+                m.from_me,
+                m.timestamp_ms,
+                body,
+                m.media,
+                m.status as i64,
+                m.wire_chat,
+                m.wire_sender,
+                receipt_pending,
+                reply_to,
+                m.forwarded,
+                m.thread_root
+            ])?;
             Ok(Inserted::New)
         }
         Some(old)
@@ -4152,25 +4560,27 @@ fn insert_tx(
         {
             // A scheduled message is dated when it shows, not when it came sealed.
             let revealed = matches!(parse_body(&old), StoredBody::Scheduled { .. });
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE messages SET body = ?4, media = ?5,
                      sender_name = COALESCE(?6, sender_name), reply_to = COALESCE(?7, reply_to),
                      forwarded = ?8,
-                     timestamp_ms = CASE WHEN ?9 THEN ?10 ELSE timestamp_ms END
+                     timestamp_ms = CASE WHEN ?9 THEN ?10 ELSE timestamp_ms END,
+                     thread_root = ?11
                  WHERE chat = ?1 AND sender = ?2 AND id = ?3",
-                params![
-                    m.chat,
-                    m.sender,
-                    m.id,
-                    body,
-                    m.media,
-                    m.sender_name,
-                    reply_to,
-                    m.forwarded,
-                    revealed,
-                    m.timestamp_ms
-                ],
-            )?;
+            )?
+            .execute(params![
+                m.chat,
+                m.sender,
+                m.id,
+                body,
+                m.media,
+                m.sender_name,
+                reply_to,
+                m.forwarded,
+                revealed,
+                m.timestamp_ms,
+                m.thread_root
+            ])?;
             Ok(if revealed {
                 Inserted::Revealed
             } else {
@@ -4188,27 +4598,38 @@ fn touch_chat(
     is_group: bool,
     timestamp_ms: i64,
 ) -> rusqlite::Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO chats (jid, is_group, last_activity_ms) VALUES (?1, ?2, ?3)
          ON CONFLICT (jid) DO UPDATE SET
              last_activity_ms = MAX(COALESCE(chats.last_activity_ms, 0), excluded.last_activity_ms)",
-        params![jid, is_group, timestamp_ms],
-    )?;
+    )?
+    .execute(params![jid, is_group, timestamp_ms])?;
     Ok(())
 }
 
-/// Sets the chat's unread count to zero and drops its pending read receipts. Returns whether the
+/// Sets the chat's unread count to zero. What it owes in read receipts is left to send if it was
+/// read here (channels have none), and done with if another device sent them. Returns whether the
 /// count changed.
-fn clear_unread(conn: &Connection, chat: &str) -> rusqlite::Result<bool> {
-    conn.execute(
-        "UPDATE messages SET receipt_pending = 0 WHERE chat = ?1 AND receipt_pending = 1",
-        [chat],
-    )?;
-    let changed = conn.execute(
-        "UPDATE chats SET unread_count = 0, marked_unread = 0, unread_mentions = 0
-         WHERE jid = ?1 AND (unread_count > 0 OR marked_unread OR unread_mentions > 0)",
-        [chat],
-    )?;
+fn clear_unread(conn: &Connection, chat: &str, read_on: ReadOn) -> rusqlite::Result<bool> {
+    // messages_by_receipt: the same expression in both.
+    let receipts = match read_on {
+        ReadOn::ThisDevice => {
+            "UPDATE messages SET receipt_pending =
+                 CASE WHEN EXISTS (SELECT 1 FROM chats WHERE jid = ?1 AND is_channel) THEN 0
+                      ELSE 2 END
+             WHERE chat = ?1 AND receipt_pending <> 0 AND receipt_pending = 1"
+        }
+        ReadOn::AnotherDevice => {
+            "UPDATE messages SET receipt_pending = 0 WHERE chat = ?1 AND receipt_pending <> 0"
+        }
+    };
+    conn.prepare_cached(receipts)?.execute([chat])?;
+    let changed = conn
+        .prepare_cached(
+            "UPDATE chats SET unread_count = 0, marked_unread = 0, unread_mentions = 0
+             WHERE jid = ?1 AND (unread_count > 0 OR marked_unread OR unread_mentions > 0)",
+        )?
+        .execute([chat])?;
     Ok(changed > 0)
 }
 
@@ -4226,21 +4647,19 @@ fn chat_row(row: &Row<'_>) -> rusqlite::Result<ChatRow> {
         mentions: row.get(9)?,
         muted_until_ms: row.get(10)?,
         is_channel: row.get(11)?,
+        has_left: row.get(12)?,
         latest: None,
     })
 }
 
 fn with_latest(conn: &Connection, mut chat: ChatRow) -> rusqlite::Result<ChatRow> {
     chat.latest = conn
-        .query_row(
-            &format!(
-                "{MESSAGE_QUERY} WHERE m.chat = ?1
-                     AND COALESCE(json_extract(m.body, '$.type'), '') NOT IN ('group', 'scheduled')
-                 ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
-            ),
-            [&chat.jid],
-            message_row,
-        )
+        .prepare_cached(&format!(
+            "{MESSAGE_QUERY} WHERE m.chat = ?1 AND m.thread_root IS NULL
+                 AND COALESCE(json_extract(m.body, '$.type'), '') NOT IN ('group', 'scheduled')
+             ORDER BY m.timestamp_ms DESC, m.rowid DESC LIMIT 1"
+        ))?
+        .query_row([&chat.jid], message_row)
         .optional()?;
     Ok(chat)
 }
@@ -4264,6 +4683,7 @@ fn message_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
             .and_then(|json| serde_json::from_str(&json).ok()),
         reply_sender_name: row.get(12)?,
         forwarded: row.get(13)?,
+        thread_root: row.get(14)?,
     })
 }
 
@@ -4308,6 +4728,7 @@ mod tests {
             is_group: false,
             reply_to: None,
             forwarded: 0,
+            thread_root: None,
         }
     }
 
@@ -4356,7 +4777,7 @@ mod tests {
             ("b".to_owned(), PN.to_owned()),
         ];
         assert_eq!(
-            senders(store.page(GROUP, None, 10).await.unwrap().0),
+            senders(store.page(GROUP, None, None, 10).await.unwrap().0),
             expected
         );
 
@@ -4375,10 +4796,10 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(store.page(GROUP, None, 10).await.unwrap().0.len(), 3);
+        assert_eq!(store.page(GROUP, None, None, 10).await.unwrap().0.len(), 3);
         store.drop_senderless_copies_once().await.unwrap();
         assert_eq!(
-            senders(store.page(GROUP, None, 10).await.unwrap().0),
+            senders(store.page(GROUP, None, None, 10).await.unwrap().0),
             expected
         );
     }
@@ -4458,15 +4879,15 @@ mod tests {
             Some("Uno")
         );
 
-        assert_eq!(store.mark_read(PN).await.unwrap().len(), 2);
-        assert!(store.mark_read(PN).await.unwrap().is_empty());
+        store.mark_read(PN).await.unwrap();
+        assert_eq!(store.due_receipts().await.unwrap().len(), 2);
         assert_eq!(store.chats(10).await.unwrap()[0].unread_count, 0);
 
         store
             .insert(message(PN, "c", 30, true), false)
             .await
             .unwrap();
-        let (newest, more) = store.page(PN, None, 2).await.unwrap();
+        let (newest, more) = store.page(PN, None, None, 2).await.unwrap();
         assert_eq!(
             newest.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             ["b", "c"]
@@ -4474,7 +4895,7 @@ mod tests {
         assert!(more);
         let first = &newest[0];
         let (older, more) = store
-            .page(PN, Some((first.timestamp_ms, first.rowid)), 5)
+            .page(PN, None, Some((first.timestamp_ms, first.rowid)), 5)
             .await
             .unwrap();
         assert_eq!(older.len(), 1);
@@ -4482,15 +4903,15 @@ mod tests {
 
         store.set_status(PN, "c", Status::Read, None).await.unwrap();
         store
-            .apply_receipt(PN, vec!["c".into()], Status::Delivered)
+            .add_deliveries(PN, vec!["c".into()], PN.into(), 40)
             .await
             .unwrap();
-        let all = store.since(PN, (0, 0)).await.unwrap();
+        let all = store.since(PN, None, (0, 0)).await.unwrap();
         assert_eq!(all.last().unwrap().status, Status::Read);
 
         assert!(store.edit(PN, "a", StoredBody::Revoked).await.unwrap());
         assert_eq!(
-            store.since(PN, (0, 0)).await.unwrap()[0].body,
+            store.since(PN, None, (0, 0)).await.unwrap()[0].body,
             StoredBody::Revoked
         );
     }
@@ -4524,7 +4945,7 @@ mod tests {
         assert_eq!(chats[0].unread_count, 2);
         assert_eq!(chats[0].name.as_deref(), Some("Alice"));
         assert_eq!(chats[0].phone.as_deref(), Some(PN));
-        assert_eq!(store.since(PN, (0, 0)).await.unwrap().len(), 2);
+        assert_eq!(store.since(PN, None, (0, 0)).await.unwrap().len(), 2);
         // Both forms now resolve to the same id.
         assert_eq!(store.resolve(vec![LID.into()]).await.unwrap(), PN);
     }
@@ -4638,7 +5059,7 @@ mod tests {
             let chat = chats.iter().find(|c| c.jid == id).unwrap();
             assert_eq!(chat.name.as_deref(), Some(name));
             let ids: Vec<String> = store
-                .since(id, (0, 0))
+                .since(id, None, (0, 0))
                 .await
                 .unwrap()
                 .into_iter()
@@ -4659,7 +5080,7 @@ mod tests {
             assert_eq!(receipts[0].reader, id);
         }
         let in_group: Vec<(String, String)> = store
-            .since(GROUP, (0, 0))
+            .since(GROUP, None, (0, 0))
             .await
             .unwrap()
             .into_iter()
@@ -4833,7 +5254,7 @@ mod tests {
             store.lid_only_ids().await.unwrap(),
             std::slice::from_ref(&lid_id)
         );
-        let before = &store.since("123@g.us", (0, 0)).await.unwrap()[0];
+        let before = &store.since("123@g.us", None, (0, 0)).await.unwrap()[0];
         assert_eq!(before.sender_name, None);
 
         assert_eq!(
@@ -4843,7 +5264,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        let after = &store.since("123@g.us", (0, 0)).await.unwrap()[0];
+        let after = &store.since("123@g.us", None, (0, 0)).await.unwrap()[0];
         assert_eq!(after.sender_name.as_deref(), Some("Alice"));
         assert!(store.lid_only_ids().await.unwrap().is_empty());
         // Linking again changes nothing.
@@ -5016,7 +5437,7 @@ mod tests {
             .insert(message(group, "m2", 2_000, true), false)
             .await
             .unwrap();
-        let (rows, _) = store.page(group, None, 10).await.unwrap();
+        let (rows, _) = store.page(group, None, None, 10).await.unwrap();
         let forwarded: Vec<u32> = rows.iter().map(|r| r.forwarded).collect();
         assert_eq!(forwarded, [2, 0]);
 
@@ -5121,7 +5542,7 @@ mod tests {
         assert_eq!(store.delete_expired(50).await.unwrap(), Some(100));
         assert_eq!(store.delete_expired(150).await.unwrap(), Some(200));
         let left: Vec<String> = store
-            .since(PN, (0, 0))
+            .since(PN, None, (0, 0))
             .await
             .unwrap()
             .into_iter()
@@ -5136,7 +5557,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(store.delete_expired(250).await.unwrap(), None);
-        assert_eq!(store.since(PN, (0, 0)).await.unwrap().len(), 1);
+        assert_eq!(store.since(PN, None, (0, 0)).await.unwrap().len(), 1);
         assert!(!store.has_own_messages(PN, "x").await.unwrap());
         store
             .insert(message(PN, "mine", 40, true), false)
@@ -5346,5 +5767,275 @@ mod tests {
             store.pending_revokes().await.unwrap(),
             [(PN.to_owned(), "a".to_owned(), 2)]
         );
+    }
+
+    async fn unread(store: &MessageStore, chat: &str) -> u32 {
+        store.chat(chat).await.unwrap().unwrap().unread_count
+    }
+
+    async fn due(store: &MessageStore) -> Vec<String> {
+        let due = store.due_receipts().await.unwrap();
+        due.into_iter().map(|receipt| receipt.id).collect()
+    }
+
+    #[tokio::test]
+    async fn receipts_of_what_was_read_wait_until_sent() {
+        let store = store("due-receipts").await;
+        for (id, ts) in [("a", 1), ("b", 2)] {
+            store.insert(message(PN, id, ts, false), true).await.unwrap();
+        }
+        assert!(due(&store).await.is_empty(), "nothing is owed before it's read");
+
+        // Read while offline: read here at once, with both receipts left to send.
+        store.mark_read(PN).await.unwrap();
+        assert_eq!(unread(&store, PN).await, 0);
+        assert_eq!(due(&store).await, ["a", "b"]);
+        // Read again, with a new message: nothing is lost or owed twice.
+        store.insert(message(PN, "c", 3, false), true).await.unwrap();
+        store.mark_read(PN).await.unwrap();
+        assert_eq!(due(&store).await, ["a", "b", "c"]);
+
+        // Only what was sent is done with.
+        let mut sent = store.due_receipts().await.unwrap();
+        sent.truncate(1);
+        assert_eq!(sent[0].wire_sender, PN);
+        store.receipts_sent(sent).await.unwrap();
+        assert_eq!(due(&store).await, ["b", "c"]);
+
+        // Read on another device, which sent them.
+        store.insert(message(PN, "d", 4, false), true).await.unwrap();
+        store.mark_read_elsewhere(PN).await.unwrap();
+        assert_eq!(unread(&store, PN).await, 0);
+        assert!(due(&store).await.is_empty());
+
+        // Answered from here: read, and owed. Answered from the phone: the phone sent them.
+        store.insert(message(PN, "e", 5, false), true).await.unwrap();
+        store.insert(message(PN, "mine", 6, true), false).await.unwrap();
+        assert_eq!(due(&store).await, ["e"]);
+        let mut from_phone = message(PN, "phone", 8, true);
+        from_phone.status = Status::Sent;
+        store.insert(message(PN, "f", 7, false), true).await.unwrap();
+        store.insert(from_phone, false).await.unwrap();
+        assert_eq!(unread(&store, PN).await, 0);
+        assert!(due(&store).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn receipts_signal_a_change_once() {
+        let store = store("receipt-signals").await;
+        store.insert(message(PN, "mine", 1, true), false).await.unwrap();
+        store.set_status(PN, "mine", Status::Sent, None).await.unwrap();
+        let mut changes = store.changes();
+        let ids = || vec!["mine".to_owned()];
+        for _ in 0..2 {
+            store.add_deliveries(PN, ids(), PN.into(), 2).await.unwrap();
+            store.add_read_receipts(PN, ids(), PN.into(), 3).await.unwrap();
+        }
+        assert_eq!(store.own_status(PN, "mine").await.unwrap(), Some(Status::Read));
+        assert_eq!(&*changes.try_recv().unwrap(), PN, "delivered");
+        assert_eq!(&*changes.try_recv().unwrap(), PN, "read");
+        assert!(changes.try_recv().is_err(), "the second time changed nothing");
+    }
+
+    const GROUP: &str = "120363000000000000@g.us";
+
+    fn in_group(id: &str, ts: i64) -> NewMessage {
+        NewMessage {
+            sender: PN.into(),
+            wire_sender: PN.into(),
+            is_group: true,
+            ..message(GROUP, id, ts, false)
+        }
+    }
+
+    fn group(jid: &str, parent: Option<&str>, is_community: bool) -> GroupInfo {
+        GroupInfo {
+            jid: jid.into(),
+            name: "Group".into(),
+            parent: parent.map(Into::into),
+            is_community,
+            member_count: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn groups_left_are_remembered_until_joined_again() {
+        const OTHER: &str = "120363000000000001@g.us";
+        const COMMUNITY: &str = "120363000000000002@g.us";
+        const NEW: &str = "120363000000000003@g.us";
+        let store = store("left").await;
+        let left = async |jid: &str| store.left_ms(jid).await.unwrap();
+        let all = || {
+            vec![
+                group(GROUP, None, false),
+                group(OTHER, Some(COMMUNITY), false),
+                group(COMMUNITY, None, true),
+            ]
+        };
+        store.set_groups(all(), 100, Vec::new()).await.unwrap();
+        // The community has a row of its own (a notification in it), a direct chat has one too.
+        store.ensure_chat(COMMUNITY, true).await.unwrap();
+        store.ensure_chat(PN, false).await.unwrap();
+        store.add_group(NEW, "New", None).await.unwrap();
+        assert_eq!(left(GROUP).await, None);
+
+        // An empty list says nothing.
+        store.set_groups(Vec::new(), 200, Vec::new()).await.unwrap();
+        assert_eq!(left(GROUP).await, None);
+        // One without a group: it was left. Not one just joined, nor what isn't a group chat.
+        store.set_groups(all(), 250, vec![NEW.into()]).await.unwrap();
+        let without = vec![group(OTHER, Some(COMMUNITY), false), group(COMMUNITY, None, true)];
+        store.set_groups(without, 300, vec![NEW.into()]).await.unwrap();
+        assert_eq!(left(GROUP).await, Some(300));
+        assert!(store.chat(GROUP).await.unwrap().unwrap().has_left);
+        for jid in [OTHER, NEW, COMMUNITY, PN] {
+            assert_eq!(left(jid).await, None, "{jid}");
+        }
+        // In the list again.
+        store.set_groups(all(), 400, vec![NEW.into()]).await.unwrap();
+        assert_eq!(left(GROUP).await, None);
+
+        // Left here, while a list from before is on its way.
+        assert!(store.set_left(GROUP, Some(500)).await.unwrap());
+        assert!(!store.set_left(GROUP, Some(600)).await.unwrap());
+        store.set_groups(all(), 450, vec![NEW.into()]).await.unwrap();
+        assert_eq!(left(GROUP).await, Some(500));
+        // Joined or added again.
+        store.add_group(GROUP, "", None).await.unwrap();
+        assert_eq!(left(GROUP).await, None);
+        store.set_left(GROUP, Some(700)).await.unwrap();
+        assert!(store.set_left(GROUP, None).await.unwrap());
+        assert_eq!(left(GROUP).await, None);
+
+        // A community isn't left like a group, and doesn't count groups that were.
+        assert!(!store.set_left(COMMUNITY, Some(800)).await.unwrap());
+        store.set_left(OTHER, Some(800)).await.unwrap();
+        assert!(store.communities().await.unwrap()[0].groups.is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_stay_out_of_the_chat() {
+        let store = store("answers").await;
+        let ids = |rows: &[MessageRow]| -> Vec<String> {
+            rows.iter().map(|row| row.id.clone()).collect()
+        };
+        let answer = |id: &str, ts: i64, post: &str| NewMessage {
+            thread_root: Some(post.to_owned()),
+            ..in_group(id, ts)
+        };
+        store.insert(in_group("post", 10), true).await.unwrap();
+        store.insert(in_group("news", 20), true).await.unwrap();
+        let mut changes = store.changes();
+        store.insert(answer("one", 30, "post"), true).await.unwrap();
+        store.insert(answer("two", 40, "post"), true).await.unwrap();
+        assert_eq!(&*changes.try_recv().unwrap(), GROUP, "the post shows its answers");
+
+        // The chat: its preview, time and unread count are those of its own messages.
+        let chat = store.chat(GROUP).await.unwrap().unwrap();
+        assert_eq!(chat.latest.unwrap().id, "news");
+        assert_eq!(chat.last_activity_ms, Some(20));
+        assert_eq!(chat.unread_count, 2);
+        let (rows, more) = store.page(GROUP, None, None, 10).await.unwrap();
+        assert_eq!(ids(&rows), ["post", "news"]);
+        assert!(!more);
+        assert_eq!(ids(&store.since(GROUP, None, (0, 0)).await.unwrap()), ["post", "news"]);
+        // An answer from the user doesn't read the chat, and none owes a receipt.
+        let mut mine = answer("mine", 50, "post");
+        (mine.from_me, mine.sender, mine.status) = (true, "me".into(), Status::Sending);
+        store.insert(mine, false).await.unwrap();
+        assert_eq!(unread(&store, GROUP).await, 2);
+        store.mark_read(GROUP).await.unwrap();
+        assert_eq!(due(&store).await, ["post", "news"]);
+
+        // The thread: the post and its answers, in pages.
+        let thread = store.since(GROUP, Some("post"), (0, 0)).await.unwrap();
+        assert_eq!(ids(&thread), ["post", "one", "two", "mine"]);
+        assert_eq!(thread[1].thread_root.as_deref(), Some("post"));
+        let (rows, more) = store.page(GROUP, Some("post"), None, 3).await.unwrap();
+        assert_eq!(ids(&rows), ["one", "two", "mine"]);
+        assert!(more);
+        let before = Some((rows[0].timestamp_ms, rows[0].rowid));
+        let (rows, more) = store.page(GROUP, Some("post"), before, 3).await.unwrap();
+        assert_eq!(ids(&rows), ["post"]);
+        assert!(!more);
+
+        // What the post says of them; one that failed or was deleted doesn't count.
+        let posts = || vec!["post".to_owned(), "news".to_owned()];
+        let threads = store.threads(GROUP, posts()).await.unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!((threads[0].root.as_str(), threads[0].replies), ("post", 3));
+        assert_eq!(threads[0].latest.id, "mine");
+        store.set_status(GROUP, "mine", Status::Failed, None).await.unwrap();
+        store.edit(GROUP, "two", StoredBody::Revoked).await.unwrap();
+        let threads = store.threads(GROUP, posts()).await.unwrap();
+        assert_eq!((threads[0].replies, threads[0].latest.id.as_str()), (1, "one"));
+
+        // Found by search, and gone with their post.
+        assert_eq!(found(&store, "one").await, ["one"]);
+        assert_eq!(store.thread_root(GROUP, "one").await.unwrap().as_deref(), Some("post"));
+        assert!(store.has_answers(GROUP, "post").await.unwrap());
+        store.delete_message(GROUP, "post").await.unwrap();
+        assert!(!store.has_answers(GROUP, "post").await.unwrap());
+        assert_eq!(ids(&store.since(GROUP, None, (0, 0)).await.unwrap()), ["news"]);
+    }
+
+    #[tokio::test]
+    async fn people_known_already_are_only_read() {
+        let store = store("resolve-reads").await;
+        let writes = async || {
+            store
+                .database()
+                .call(|conn| conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)))
+                .await
+                .unwrap()
+        };
+        let forms = || vec![PN.to_owned(), LID.to_owned()];
+        let id = store.resolve(forms()).await.unwrap();
+        store.set_contact(&id, None, Some("Alice".into())).await.unwrap();
+        let before = writes().await;
+        assert_eq!(store.resolve(forms()).await.unwrap(), id);
+        assert_eq!(store.resolve(vec![LID.into()]).await.unwrap(), id);
+        // Many at once, with names, in the order asked.
+        let people = store.people(vec![vec![LID.into()], forms()]).await.unwrap();
+        assert!(people.iter().all(|person| person.id == id));
+        assert_eq!(people[0].name.as_deref(), Some("Alice"));
+        assert_eq!(writes().await, before);
+        // Someone new is kept, without a name.
+        let other = "15557654321@s.whatsapp.net";
+        let people = store.people(vec![vec![other.into()], vec![PN.into()]]).await.unwrap();
+        assert_eq!((people[0].id.as_str(), people[0].name.as_deref()), (other, None));
+        assert_eq!(people[1].id, id);
+        assert!(writes().await > before);
+    }
+
+    #[test]
+    fn preview_pictures_are_base64_and_old_ones_still_read() {
+        for bytes in [vec![], vec![255], vec![1, 2], vec![0, 127, 255], (0..=255).collect()] {
+            let preview = StoredLinkPreview {
+                url: "https://example.org".into(),
+                title: None,
+                description: None,
+                thumbnail: Some(bytes),
+            };
+            let body = StoredBody::Text {
+                text: "https://example.org".into(),
+                preview: Some(preview),
+                mentions: Default::default(),
+            };
+            assert_eq!(parse_body(&to_json(&body).unwrap()), body);
+        }
+        let read = |thumbnail: &str| {
+            let json = format!(r#"{{"type":"text","text":"","preview":{{"url":"u"{thumbnail}}}}}"#);
+            match parse_body(&json) {
+                StoredBody::Text { preview: Some(preview), .. } => preview.thumbnail,
+                other => panic!("not a text with a preview: {other:?}"),
+            }
+        };
+        assert_eq!(read(r#","thumbnail":[104,105,33]"#).as_deref(), Some(&b"hi!"[..]));
+        assert_eq!(read(r#","thumbnail":"aGkh""#).as_deref(), Some(&b"hi!"[..]));
+        assert_eq!(read(r#","thumbnail":"aGk=""#).as_deref(), Some(&b"hi"[..]));
+        // Damaged: no picture, but the message is read.
+        assert_eq!(read(r#","thumbnail":"?""#), None);
+        assert_eq!(read(""), None);
     }
 }

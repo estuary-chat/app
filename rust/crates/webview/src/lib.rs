@@ -1,4 +1,4 @@
-//! The desktop app's web view for room widgets ("extensions"): the system's own engine (WebView2,
+//! The desktop app's web view for room widgets: the system's own engine (WebView2,
 //! WKWebView, WebKitGTK, through wry) as a child of the app's window, placed over the part of the
 //! window Compose keeps for it. Used only when a widget opens: on Linux it needs WebKitGTK, and a
 //! computer without it must still start the app (which then opens widgets in the browser).

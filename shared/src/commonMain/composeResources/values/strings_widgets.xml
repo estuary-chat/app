@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Room widgets. -->
+<resources>
+    <string name="widget_title">Widgets</string>
+    <string name="widget_count">%1$d widgets</string>
+    <string name="widget_hide_chip">Hide the widgets bar</string>
+    <string name="widget_show_chip">Show above messages</string>
+    <string name="widget_move_up">Move above the messages</string>
+    <string name="widget_move_down">Move to the bottom</string>
+    <string name="widget_move_side">Move beside the messages</string>
+    <string name="widget_full_screen">Full screen</string>
+    <string name="widget_leave_full_screen">Leave full screen</string>
+    <string name="widget_more">More options</string>
+    <string name="widget_cover_top_bar">Use the chat's top bar too</string>
+    <string name="widget_show_top_bar">Show the chat's top bar</string>
+    <string name="widget_reload">Reload</string>
+    <string name="widget_open_browser">Open in browser</string>
+    <string name="widget_reset_permissions">Ask for permissions again</string>
+    <string name="widget_close">Close widget</string>
+    <string name="widget_resize">Resize</string>
+    <string name="widget_opens_jitsi">Opens in Jitsi Meet</string>
+    <string name="widget_opening">Opening…</string>
+    <string name="widget_failed">Couldn't open it: %1$s</string>
+    <string name="widget_retry">Try again</string>
+    <string name="widget_integration_title">Sign in to Element's integrations?</string>
+    <string name="widget_integration_body">%1$s comes from %2$s, Element's integration manager, and works only once you're signed in there. Estuary signs you in with your Matrix ID, which %2$s then knows, and you accept its terms:</string>
+    <string name="widget_integration_sign_in">Sign in</string>
+    <string name="widget_integration_not_now">Not now</string>
+    <string name="widget_refused_title">%1$s can't be shown here</string>
+    <string name="widget_refused_body">The site doesn't let other apps show it inside them. You can open it in your browser instead.</string>
+    <string name="widget_refused_anyway">Show here anyway</string>
+    <string name="widget_unnamed">Widget</string>
+    <string name="widget_section_summary">Web pages added to this room</string>
+
+    <string name="widget_consent_title">Open %1$s?</string>
+    <string name="widget_consent_body">It's a web page from %1$s, added to this room by %2$s. Opening it gives that site your Matrix ID, name and picture, and this room's ID.</string>
+    <string name="widget_consent_body_unknown">It's a web page from %1$s. Opening it gives that site your Matrix ID, name and picture, and this room's ID.</string>
+    <string name="widget_open">Open</string>
+
+    <string name="widget_caps_title">%1$s asks to</string>
+    <string name="widget_caps_more_title">%1$s asks for more. Allowed, it starts again with them: it would also</string>
+    <string name="widget_caps_note">What it reads and sends goes through %1$s. You can change this later from its menu.</string>
+    <string name="widget_caps_reads_messages">It would see messages as you see them, decrypted.</string>
+    <string name="widget_caps_allow">Allow selected</string>
+    <string name="widget_caps_deny">Deny all</string>
+    <string name="widget_cap_read">Read %1$s</string>
+    <string name="widget_cap_send">Send %1$s as you</string>
+    <string name="widget_cap_read_state">See the room's %1$s</string>
+    <string name="widget_cap_send_state">Change the room's %1$s</string>
+    <string name="widget_cap_read_to_device">Receive %1$s sent to your devices</string>
+    <string name="widget_cap_send_to_device">Send %1$s straight to devices</string>
+    <string name="widget_cap_schedule">Schedule messages as you</string>
+    <string name="widget_cap_download">Download files shared in this room</string>
+    <string name="widget_cap_calls">Take part in calls in this room</string>
+
+    <string name="widget_subject_messages">messages</string>
+    <string name="widget_subject_text">text messages</string>
+    <string name="widget_subject_pictures">pictures</string>
+    <string name="widget_subject_videos">videos</string>
+    <string name="widget_subject_files">files</string>
+    <string name="widget_subject_audio">audio messages</string>
+    <string name="widget_subject_notices">notices</string>
+    <string name="widget_subject_reactions">reactions</string>
+    <string name="widget_subject_stickers">stickers</string>
+    <string name="widget_subject_deletions">deletions</string>
+    <string name="widget_subject_encrypted">encrypted messages</string>
+    <string name="widget_subject_members">members</string>
+    <string name="widget_subject_name">name</string>
+    <string name="widget_subject_topic">topic</string>
+    <string name="widget_subject_picture">picture</string>
+    <string name="widget_subject_permissions">permissions</string>
+    <string name="widget_subject_widgets">widgets</string>
+
+    <string name="widget_identity_title">Confirm who you are to %1$s?</string>
+    <string name="widget_identity_body">%1$s asks for a token that proves your Matrix ID to %2$s. It can't read or send messages with it.</string>
+    <string name="widget_identity_allow">Allow</string>
+    <string name="widget_identity_deny">Deny</string>
+
+    <string name="attach_widgets">Widgets</string>
+
+    <!-- Desktop, when the widget opens in the system browser. -->
+    <string name="widget_browser_opened">Opened in your browser</string>
+    <string name="widget_browser_closed">Closed in your browser</string>
+    <string name="widget_browser_open_again">Open again</string>
+    <!-- Shown on the page in the browser. -->
+    <string name="widget_browser_page_closed">This widget was closed in Estuary. You can close this tab.</string>
+    <string name="widget_browser_page_replaced">This widget is open in another tab.</string>
+
+    <!-- Adding and removing. -->
+    <string name="widget_add">Add widget</string>
+    <string name="widget_add_address">Web address</string>
+    <string name="widget_add_name">Name (optional)</string>
+    <string name="widget_add_hint">Any web page works. Pages made for Matrix widgets can also ask to read and send messages here; each person is asked before that.</string>
+    <string name="widget_add_button">Add</string>
+    <string name="widget_add_by_address">Add by web address</string>
+    <string name="widget_gallery_search">Search widgets</string>
+    <string name="widget_gallery_none">No widget matches that</string>
+    <string name="widget_gallery_failed">Couldn't load the list of widgets: %1$s</string>
+    <string name="widget_gallery_try">Try it in the browser</string>
+    <string name="widget_gallery_note">From %1$s. Everyone in the chat can open it, and each person is asked before it can read or send messages.</string>
+    <string name="widget_add_failed">Couldn't add it: %1$s</string>
+    <string name="widget_remove">Remove from this room</string>
+    <string name="widget_remove_confirm">Remove %1$s from this room? It goes for everyone in it.</string>
+    <string name="widget_remove_failed">Couldn't remove it: %1$s</string>
+</resources>

@@ -27,7 +27,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use futures_util::{
@@ -101,13 +101,6 @@ impl Member {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
 /// The LiveKit token service of a focus (`foci_preferred` entry or RTC transport) as JSON:
 /// `livekit_service_url` (older form, what Element Call sends) or `url` (MSC4195).
 fn service_url_of(focus: &Value) -> Option<String> {
@@ -176,7 +169,7 @@ async fn members(room: &Room) -> Vec<Member> {
     else {
         return Vec::new();
     };
-    let now = now_ms();
+    let now = super::now_ms();
     let mut list: Vec<Member> = events
         .into_iter()
         .filter_map(|raw| match raw {
@@ -422,7 +415,7 @@ impl MatrixNetwork {
 
         // A leave scheduled first, so a device that dies leaves anyway; kept back from now on
         // (sending the membership and the ring can take a while).
-        let joined_at = now_ms();
+        let joined_at = super::now_ms();
         let mut renewed = membership.clone();
         renewed["created_ts"] = json!(joined_at);
         let delayed_leave = Arc::new(Mutex::new(schedule_leave(&room, &key).await));
@@ -454,7 +447,7 @@ impl MatrixNetwork {
                 "m.mentions": { "user_ids": [], "room": true },
                 "notification_type": if direct { "ring" } else { "notification" },
                 "m.relates_to": { "rel_type": "m.reference", "event_id": joined.event_id },
-                "sender_ts": now_ms(),
+                "sender_ts": super::now_ms(),
                 "lifetime": RING_LIFETIME.as_millis() as u64,
                 "m.call.intent": if video { "video" } else { "audio" },
             });
@@ -827,7 +820,7 @@ async fn send_key(client: &Client, room: &Room, device_id: &str, key: &[u8], mem
         "member": { "claimed_device_id": device_id },
         "room_id": room.room_id().as_str(),
         "session": { "application": "m.call", "call_id": "", "scope": "m.room" },
-        "sent_ts": now_ms(),
+        "sent_ts": super::now_ms(),
     });
     let Ok(raw) = serde_json::value::to_raw_value(&content) else {
         return;
@@ -864,7 +857,7 @@ pub(super) async fn incoming_call(
             .expiration_ts(event.origin_server_ts, None)
             .get(),
     );
-    if expires <= now_ms() {
+    if expires <= super::now_ms() {
         return None;
     }
     let is_direct = room.is_direct().await.unwrap_or(false);

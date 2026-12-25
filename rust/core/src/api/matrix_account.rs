@@ -78,6 +78,13 @@ pub(super) fn matrix_of(network: &dyn Network) -> Result<&MatrixNetwork, CoreErr
 
 #[uniffi::export]
 impl EstuaryCore {
+    /// Keeps Matrix messages the app doesn't know off the timelines opened from now on when their
+    /// type starts with one of `types`: other apps' and widgets' own data, not messages. Until
+    /// it's called, a list of the usual ones applies (the app's default is the same).
+    pub fn matrix_set_hidden_event_types(&self, types: Vec<String>) {
+        crate::networks::matrix::set_hidden_types(types);
+    }
+
     /// Adds a picture to the user's own sticker pack on Matrix account `account_id` ("Save as
     /// sticker", or a picture picked to add), named `name`. Returns its shortcode.
     pub async fn matrix_add_sticker(

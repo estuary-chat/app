@@ -215,7 +215,7 @@ private fun isWindows() = System.getProperty("os.name").orEmpty().startsWith("Wi
 
 /**
  * The app's web views, set up on first use: `null` where they can't run here (the helper or the
- * library missing, or a window system it can't place views in), and extensions open in the
+ * library missing, or a window system it can't place views in), and widgets open in the
  * browser instead.
  */
 internal object NativeWebViews {
@@ -288,7 +288,7 @@ internal class EmbeddedWidgetPage(
     private val url: String,
     private val bridge: WidgetBridge,
     private val openInBrowser: (String) -> Unit,
-    /** In an extension's dialog: over the other pages, not hidden by its own dialog. */
+    /** In a widget's dialog: over the other pages, not hidden by its own dialog. */
     private val inDialog: Boolean = false,
 ) : WidgetPage {
     private val host = checkNotNull(NativeWebViews.host)

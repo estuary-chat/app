@@ -1,4 +1,4 @@
-//! WhatsApp Status and Channels, shown in the Chats list (Preferences › WhatsApp Status /
+//! WhatsApp Status and Channels, shown in the Chats list (Settings › WhatsApp › Status /
 //! WhatsApp Channels, both off until turned on; see `estuary_whatsapp::set_updates`).
 //!
 //! Status updates are listed across all WhatsApp accounts ([`EstuaryCore::whatsapp_statuses`],

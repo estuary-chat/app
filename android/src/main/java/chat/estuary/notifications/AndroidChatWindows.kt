@@ -12,17 +12,23 @@ class AndroidChatWindows(private val app: EstuaryApplication) : ChatWindows {
         val icon = app.notifier.icons.icon(target.chat.accountId, avatarUrl)
         return when (app.notifier.openBubble(target, emptyList(), icon)) {
             BubbleResult.Shown -> ChatWindowResult.Shown
-            BubbleResult.NeedsConversationApproval -> ChatWindowResult.NeedsApproval
-            BubbleResult.Blocked -> {
-                app.platform.foreground.startActivity(
-                    Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+            // Where bubbles can be allowed for every chat at once; the notification allows this one.
+            BubbleResult.NeedsApproval -> {
+                openSettings(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS)
+                ChatWindowResult.NeedsApproval
+            }
+            BubbleResult.NotificationsOff -> {
+                openSettings(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 ChatWindowResult.Blocked
             }
         }
     }
+
+    private fun openSettings(screen: String) = app.platform.foreground.startActivity(
+        Intent(screen)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
 
     override fun clearNotification(target: ChatTarget) = app.notifier.cancelUnlessBubbled(target)
 }

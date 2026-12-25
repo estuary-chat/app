@@ -29,6 +29,9 @@ const SHARED_HISTORY_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 /// The most messages shared with people added to a group (WhatsApp: 100).
 const SHARED_HISTORY_MAX: u32 = 100;
 
+/// How long the details of a group the user left wait for WhatsApp, which seldom gives them.
+const LEFT_GROUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn jid_of(id: &str) -> Result<Jid, CoreError> {
     if !id.contains('@') {
         // A phone number from the people search.
@@ -131,7 +134,12 @@ impl WhatsAppNetwork {
             only_admins_share_link: None,
             peer_username: None,
             has_own_avatar: jid.is_group() && summary.as_ref().is_some_and(|s| s.avatar_url.is_some()),
+            has_left: false,
+            answers_in_threads: false,
         };
+        if self.store.left_ms(chat).await?.is_some() {
+            return Ok(self.left_group_details(details, &jid).await);
+        }
         let client = self.client()?;
         if !jid.is_group() {
             details.peer_id = Some(chat.to_owned());
@@ -194,6 +202,8 @@ impl WhatsAppNetwork {
             ..Default::default()
         };
         details.is_space = meta.is_parent_group;
+        // A community's announcement group: whoever can't write there can still answer.
+        details.answers_in_threads = meta.is_default_sub_group;
         details.topic = meta.description.clone().filter(|d| !d.is_empty());
         details.member_count = meta.participants.len() as u64;
         if meta.is_parent_group {
@@ -232,9 +242,35 @@ impl WhatsAppNetwork {
         Ok(details)
     }
 
+    /// `details` of a group the user left or was removed from. Nothing can be done in it any
+    /// more. WhatsApp usually refuses what else there is to know, and there may be no connection:
+    /// then it's what is known here.
+    async fn left_group_details(&self, mut details: ChatDetails, jid: &Jid) -> ChatDetails {
+        details.has_left = true;
+        details.can = ChatAbilities::default();
+        details.member_count = 0;
+        details.disappearing_seconds = Some(self.chat_timer_seconds(&details.chat.id).await);
+        let Some(client) = self.client_opt() else {
+            return details;
+        };
+        let groups = client.groups();
+        if let Ok(Ok(meta)) = tokio::time::timeout(LEFT_GROUP_WAIT, groups.fetch_metadata(jid)).await
+        {
+            details.topic = meta.description.clone().filter(|d| !d.is_empty());
+            details.member_count = meta.participants.len() as u64;
+            details.created_ms = meta.creation_time.map(|s| s * 1000);
+            details.answers_in_threads = meta.is_default_sub_group;
+            if let Some(subject) = meta.subject.clone().filter(|s| !s.is_empty()) {
+                details.name = subject;
+            }
+        }
+        details
+    }
+
     pub(crate) async fn chat_members_impl(&self, chat: &str) -> Result<Vec<ChatMember>, CoreError> {
         let jid = jid_of(chat)?;
-        if !jid.is_group() {
+        // Who is in a group the user left, WhatsApp no longer says.
+        if !jid.is_group() || self.store.left_ms(chat).await?.is_some() {
             return Ok(Vec::new());
         }
         let client = self.client()?;
@@ -245,11 +281,13 @@ impl WhatsAppNetwork {
             .map_err(failed("cannot load the members"))?;
         let mut members = Vec::with_capacity(meta.participants.len());
         let labels = self.store.member_labels(chat).await.unwrap_or_default();
-        for p in &meta.participants {
-            let id = self
-                .identity(&p.jid.to_non_ad(), p.phone_number.as_ref())
-                .await
-                .unwrap_or_else(|_| p.jid.to_string());
+        let asked: Vec<_> = meta
+            .participants
+            .iter()
+            .map(|p| (&p.jid, p.phone_number.as_ref()))
+            .collect();
+        let people = self.identities(&asked).await?;
+        for (p, person) in meta.participants.iter().zip(people) {
             let own = self.is_own(&p.jid);
             let name = if own {
                 self.account
@@ -258,13 +296,12 @@ impl WhatsAppNetwork {
                     .clone()
                     .unwrap_or_else(|| "You".to_owned())
             } else {
-                match self.store.contact_name(&id).await {
-                    Ok(Some(name)) => name,
-                    _ => person_label(
+                person.name.unwrap_or_else(|| {
+                    person_label(
                         p.phone_number.as_ref().map(ToString::to_string).as_deref(),
                         &p.jid.to_string(),
-                    ),
-                }
+                    )
+                })
             };
             let (role, level) = match p.participant_type {
                 ParticipantType::SuperAdmin => (ChatRole::Owner, 100),
@@ -272,7 +309,7 @@ impl WhatsAppNetwork {
                 _ => (ChatRole::Member, 0),
             };
             // Their tag: as last set (stored from their messages), else as WhatsApp lists it.
-            let label = labels.get(&id).cloned().or_else(|| {
+            let label = labels.get(&person.id).cloned().or_else(|| {
                 p.details
                     .as_ref()
                     .and_then(|d| d.participant_label.as_ref())
@@ -295,15 +332,12 @@ impl WhatsAppNetwork {
         }
         // People asking to join (only admins can see them).
         if let Ok(requests) = client.groups().get_membership_requests(&jid).await {
-            for request in requests {
-                let id = self
-                    .identity(&request.jid.to_non_ad(), None)
-                    .await
-                    .unwrap_or_else(|_| request.jid.to_string());
-                let name = match self.store.contact_name(&id).await {
-                    Ok(Some(name)) => name,
-                    _ => person_label(None, &request.jid.to_string()),
-                };
+            let asked: Vec<_> = requests.iter().map(|request| (&request.jid, None)).collect();
+            let people = self.identities(&asked).await?;
+            for (request, person) in requests.iter().zip(people) {
+                let name = person
+                    .name
+                    .unwrap_or_else(|| person_label(None, &request.jid.to_string()));
                 members.push((
                     false,
                     ChatMember {
@@ -697,8 +731,16 @@ impl WhatsAppNetwork {
             .groups()
             .leave(jid)
             .await
-            .map(drop)
-            .map_err(failed("cannot leave"))
+            .map_err(failed("cannot leave"))?;
+        self.note_left(chat).await;
+        // Leaving a community leaves its groups too: the list of groups says which.
+        let communities = self.store.communities().await.unwrap_or_default();
+        if communities.iter().any(|community| community.jid == chat)
+            && let Some(this) = self.me.upgrade()
+        {
+            estuary_base::runtime::handle().spawn(async move { this.sync_groups().await });
+        }
+        Ok(())
     }
 
     pub(crate) async fn invite_link_impl(

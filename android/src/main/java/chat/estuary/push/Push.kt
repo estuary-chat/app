@@ -6,11 +6,9 @@ import android.util.Log
 import chat.estuary.EstuaryApplication
 import chat.estuary.core.Account
 import chat.estuary.core.CoreState
-import chat.estuary.core.EstuaryCore
-import chat.estuary.core.IncomingMessage
-import chat.estuary.core.IncomingMessageListener
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.PushTarget
+import chat.estuary.core.incomingMessages
 import chat.estuary.prefs.PushDelivery
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailabilityLight
@@ -18,24 +16,21 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.resume
 
 /**
  * Push for Matrix: the homeserver asks a push gateway to wake the phone (with only room and event
@@ -49,7 +44,6 @@ object Push {
     /** The push gateway's names for the app (Sygnal's app ids). */
     const val APP_FIREBASE = "chat.estuary"
     const val APP_UNIFIED_PUSH = "chat.estuary.up"
-    private val APP_IDS = listOf(APP_FIREBASE, APP_UNIFIED_PUSH)
 
     /** Estuary's push gateway, which holds the Firebase key. */
     private const val FIREBASE_GATEWAY = "https://estuary.devs.surf/_matrix/push/v1/notify"
@@ -57,16 +51,23 @@ object Push {
     /** UnifiedPush's public Matrix gateway, for distributors without one of their own. */
     private const val UNIFIED_PUSH_GATEWAY = "https://matrix.gateway.unifiedpush.org/_matrix/push/v1/notify"
 
-    /** How long a push keeps the app up for the message to arrive and be notified. */
-    private const val DELIVERY_WAIT_MS = 15_000L
+    /** This installation's Firebase id, once Firebase said it's registered. */
+    private const val KEY_FIREBASE_ID = "firebase_id"
 
-    private const val KEY_FIREBASE_TOKEN = "firebase_token"
+    /** Until 0.9.0: the registration token, which Firebase replaced with that id. */
+    private const val KEY_OLD_TOKEN = "firebase_token"
     private const val KEY_ENDPOINT = "unified_push_endpoint"
     private const val KEY_GATEWAY = "unified_push_gateway"
 
+    /**
+     * Every push address of this phone that a homeserver may still have: a new one replaces these.
+     * An account's servers list all its phones' addresses, without saying whose is whose.
+     */
+    private const val KEY_REGISTERED = "registered_addresses"
+
     private val _ready = MutableStateFlow(false)
 
-    /** Push works now (a token or endpoint is registered): the background connection can rest. */
+    /** Push works now (an id or endpoint is registered): the background connection can rest. */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
     // "push…" settings belong to this phone: they're left out of backups.
@@ -88,8 +89,9 @@ object Push {
     }
 
     /**
-     * Brings push in line with the preference: gets a Firebase token or a UnifiedPush endpoint
-     * (that one arrives later, in [onNewEndpoint]), then tells every Matrix account's server.
+     * Brings push in line with the preference: asks for a Firebase id or a UnifiedPush endpoint
+     * (the first time they arrive later, in [onFirebaseRegistered] and [onNewEndpoint]), then tells
+     * every Matrix account's server.
      */
     suspend fun sync(app: EstuaryApplication) = syncing.withLock { syncNow(app) }
 
@@ -98,13 +100,15 @@ object Push {
     private suspend fun syncNow(app: EstuaryApplication) {
         val delivery = app.prefs.current.pushDelivery
         val store = stored(app)
+        val before = store.getStringSet(KEY_REGISTERED, null).orEmpty() +
+            listOfNotNull(store.getString(KEY_OLD_TOKEN, null), store.getString(KEY_FIREBASE_ID, null), store.getString(KEY_ENDPOINT, null))
         val target = when (delivery) {
             PushDelivery.Firebase -> {
                 unregisterUnifiedPush(app)
-                firebaseToken(app)?.let { PushTarget(APP_FIREBASE, it, FIREBASE_GATEWAY, deviceName()) }
+                registerFirebase(app)?.let { PushTarget(APP_FIREBASE, it, FIREBASE_GATEWAY, deviceName()) }
             }
             PushDelivery.UnifiedPush -> {
-                dropFirebaseToken(app)
+                unregisterFirebase(app)
                 registerUnifiedPush(app)
                 val endpoint = store.getString(KEY_ENDPOINT, null)
                 val gateway = store.getString(KEY_GATEWAY, null)
@@ -112,29 +116,49 @@ object Push {
             }
             PushDelivery.Connection -> {
                 unregisterUnifiedPush(app)
-                dropFirebaseToken(app)
+                unregisterFirebase(app)
                 null
             }
         }
+        // Noted before the servers hear of it, so it's found again whatever happens next.
+        val known = before + listOfNotNull(target?.pushkey)
+        store.edit().putStringSet(KEY_REGISTERED, known).remove(KEY_OLD_TOKEN).apply()
+        if (target == null && delivery != PushDelivery.Connection) {
+            // Its address is still to come: until then what's registered stays.
+            _ready.value = false
+            return
+        }
         val core = app.core.get()
-        val accounts = app.core.state.first { it !is CoreState.Starting }
-        val matrix = (accounts as? CoreState.Running)?.accounts.orEmpty().filter { it.network == NetworkKind.MATRIX }
-        var registered = target != null && matrix.isNotEmpty()
+        val accounts = app.core.state.first { it !is CoreState.Starting } as? CoreState.Running
+        val matrix = accounts?.accounts.orEmpty().filter { it.network == NetworkKind.MATRIX }
+        var told = accounts != null
         for (account in matrix) {
             try {
-                core.setPush(account.id, target, APP_IDS)
+                core.setPush(account.id, target, (known - setOfNotNull(target?.pushkey)).toList())
             } catch (e: Exception) {
-                registered = false
+                told = false
                 Log.w(TAG, "cannot set up push for a Matrix account", e)
             }
         }
+        if (told) store.edit().putStringSet(KEY_REGISTERED, setOfNotNull(target?.pushkey)).apply()
+        val registered = told && target != null && matrix.isNotEmpty()
         _ready.value = registered
     }
 
-    /** Firebase gave a new token: register it (the old one stops working). */
-    fun onNewFirebaseToken(app: EstuaryApplication, token: String) {
-        stored(app).edit().putString(KEY_FIREBASE_TOKEN, token).apply()
+    /**
+     * Firebase registered this installation: the servers hear of its id. It says so again at every
+     * start, mostly with nothing new.
+     */
+    fun onFirebaseRegistered(app: EstuaryApplication, installationId: String) {
+        val store = stored(app)
+        if (store.getString(KEY_FIREBASE_ID, null) == installationId && ready.value) return
+        store.edit().putString(KEY_FIREBASE_ID, installationId).apply()
         app.appScope.launchSync(app)
+    }
+
+    /** In the system's log, to see that push works: a sync could bring the same message. */
+    fun logArrival(from: String) {
+        Log.i(TAG, "a push arrived through $from")
     }
 
     /** The distributor gave an endpoint: find its Matrix gateway, then register it. */
@@ -151,18 +175,27 @@ object Push {
         app.appScope.launchSync(app)
     }
 
+    /** The latest messages to notify, from every account: sync may bring one before its push. */
+    private val arrived = RecentIds(limit = 100)
+
+    /** Keeps [arrived] while the app runs. Once, with the app. */
+    fun follow(app: EstuaryApplication) {
+        app.appScope.launch {
+            // Without a core (the app says so) nothing arrives.
+            val core = runCatching { app.core.get() }.getOrNull() ?: return@launch
+            core.incomingMessages().collect { arrived.add(it.eventId) }
+        }
+    }
+
     /**
      * A push came: the app is up (the core starts with it, and sync brings the message), so wait
-     * a little for the message to be notified before letting the system put the app away.
+     * a little for the message to be notified before letting the system put the app away; not at
+     * all for one that came already.
      */
     suspend fun awaitDelivery(app: EstuaryApplication, eventId: String?) {
-        withTimeoutOrNull(DELIVERY_WAIT_MS) {
-            val core = app.core.get()
-            if (eventId != null) {
-                core.incoming().first { it.eventId == eventId }
-            } else {
-                kotlinx.coroutines.delay(DELIVERY_WAIT_MS)
-            }
+        val wait = deliveryWaitMs(eventId, coreRunning = app.core.state.value is CoreState.Running)
+        withTimeoutOrNull(wait) {
+            if (eventId != null) arrived.await(eventId) else delay(wait)
         }
     }
 
@@ -171,26 +204,34 @@ object Push {
         runCatching { sync(app) }.onFailure { Log.w(TAG, "cannot set up push", it) }
     }
 
-    private suspend fun firebaseToken(app: EstuaryApplication): String? {
+    /** Asked Firebase to register since the app started; again after it failed. */
+    @Volatile
+    private var askedFirebase = false
+
+    /** This installation's Firebase id, if it's registered; [onFirebaseRegistered] gets it otherwise. */
+    private fun registerFirebase(app: EstuaryApplication): String? {
         if (!firebaseAvailable(app)) return null
-        val messaging = FirebaseMessaging.getInstance()
-        messaging.isAutoInitEnabled = true
-        val token = suspendCancellableCoroutine { continuation ->
-            messaging.token.addOnCompleteListener { task ->
-                continuation.resume(if (task.isSuccessful) task.result else null)
+        if (!askedFirebase) {
+            askedFirebase = true
+            val messaging = FirebaseMessaging.getInstance()
+            messaging.isAutoInitEnabled = true
+            messaging.register().addOnFailureListener {
+                askedFirebase = false
+                Log.w(TAG, "cannot register with Firebase", it)
             }
         }
-        token?.let { stored(app).edit().putString(KEY_FIREBASE_TOKEN, it).apply() }
-        return token ?: stored(app).getString(KEY_FIREBASE_TOKEN, null)
+        return stored(app).getString(KEY_FIREBASE_ID, null)
     }
 
-    private fun dropFirebaseToken(app: EstuaryApplication) {
-        if (stored(app).getString(KEY_FIREBASE_TOKEN, null) == null) return
-        stored(app).edit().remove(KEY_FIREBASE_TOKEN).apply()
+    private fun unregisterFirebase(app: EstuaryApplication) {
+        askedFirebase = false
         if (FirebaseApp.getApps(app).isEmpty()) return
+        val messaging = FirebaseMessaging.getInstance()
+        if (!messaging.isAutoInitEnabled && stored(app).getString(KEY_FIREBASE_ID, null) == null) return
+        stored(app).edit().remove(KEY_FIREBASE_ID).apply()
         val _ = runCatching {
-            FirebaseMessaging.getInstance().isAutoInitEnabled = false
-            FirebaseMessaging.getInstance().deleteToken()
+            messaging.isAutoInitEnabled = false
+            messaging.unregister()
         }
     }
 
@@ -236,12 +277,21 @@ object Push {
     private const val TAG = "Push"
 }
 
-/** Messages to notify, from every account (for a push to wait on). */
-private fun EstuaryCore.incoming(): Flow<IncomingMessage> = callbackFlow {
-    val handle = subscribeIncoming(object : IncomingMessageListener {
-        override fun onMessage(message: IncomingMessage) {
-            trySend(message)
-        }
-    })
-    awaitClose { handle.cancel(); handle.close() }
+/**
+ * How long a push may keep the app up: long enough to start the core and sync; for one without a
+ * message (only the unread count changed) with the core running already, just a moment.
+ */
+internal fun deliveryWaitMs(eventId: String?, coreRunning: Boolean): Long =
+    if (eventId == null && coreRunning) 2_000 else 15_000
+
+/** The last [limit] ids added. */
+internal class RecentIds(private val limit: Int) {
+    private val ids = MutableStateFlow(emptyList<String>())
+
+    fun add(id: String) = ids.update { (it - id + id).takeLast(limit) }
+
+    /** Returns once [id] is among them: at once if it is already. */
+    suspend fun await(id: String) {
+        ids.first { id in it }
+    }
 }

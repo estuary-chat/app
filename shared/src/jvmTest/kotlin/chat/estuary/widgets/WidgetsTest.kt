@@ -1,5 +1,7 @@
 package chat.estuary.widgets
 
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color
 import chat.estuary.core.ChatRef
 import chat.estuary.core.NetworkKind
 import chat.estuary.core.RoomWidget
@@ -11,7 +13,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ExtensionsTest {
+class WidgetsTest {
 
     private class MemoryStore : KeyValueStore {
         val values = mutableMapOf<String, Any>()
@@ -65,7 +67,7 @@ class ExtensionsTest {
 
     @Test
     fun remembersGrantsPerAddress() {
-        val prefs = ExtensionPrefs(MemoryStore())
+        val prefs = WidgetPrefs(MemoryStore())
         val asked = listOf("a", "b")
         assertNull(prefs.rememberedGrant(chat, widget(), asked))
         prefs.rememberGrant(chat, widget(), asked, listOf("a"))
@@ -83,7 +85,7 @@ class ExtensionsTest {
 
     @Test
     fun consentAndIdentityFollowTheAddress() {
-        val prefs = ExtensionPrefs(MemoryStore())
+        val prefs = WidgetPrefs(MemoryStore())
         assertFalse(prefs.trusted(chat, widget()))
         prefs.trust(chat, widget())
         assertTrue(prefs.trusted(chat, widget()))
@@ -94,8 +96,8 @@ class ExtensionsTest {
     }
 
     @Test
-    fun chipComesBackWhenExtensionsChange() {
-        val prefs = ExtensionPrefs(MemoryStore())
+    fun chipComesBackWhenWidgetsChange() {
+        val prefs = WidgetPrefs(MemoryStore())
         val one = listOf(widget())
         assertTrue(prefs.chipShown(chat, one))
         prefs.closeChip(chat, one)
@@ -107,12 +109,12 @@ class ExtensionsTest {
 
     @Test
     fun modeAndHeightAreRemembered() {
-        val prefs = ExtensionPrefs(MemoryStore())
-        assertEquals(ExtensionMode.Sheet, prefs.mode(chat, "notes"))
-        prefs.setMode(chat, "notes", ExtensionMode.Pinned)
-        assertEquals(ExtensionMode.Pinned, prefs.mode(chat, "notes"))
+        val prefs = WidgetPrefs(MemoryStore())
+        assertEquals(WidgetMode.Sheet, prefs.mode(chat, "notes"))
+        prefs.setMode(chat, "notes", WidgetMode.Pinned)
+        assertEquals(WidgetMode.Pinned, prefs.mode(chat, "notes"))
         prefs.setPinnedHeight(chat, "notes", 0.9f)
-        assertEquals(ExtensionPrefs.MAX_PINNED_HEIGHT, prefs.pinnedHeight(chat, "notes"))
+        assertEquals(WidgetPrefs.MAX_PINNED_HEIGHT, prefs.pinnedHeight(chat, "notes"))
     }
 
     @Test
@@ -121,7 +123,23 @@ class ExtensionsTest {
     }
 
     @Test
-    fun readsTheDialogAnExtensionAsksFor() {
+    fun coloursAreAllThereInOrder() {
+        val colors = lightColorScheme(
+            primary = Color(0xFF00000A),
+            surface = Color(0xFFFFFFFF),
+            surfaceContainerLowest = Color.Black,
+            inversePrimary = Color(0xFFABCDEF),
+        ).forWidgets().split('.')
+        assertEquals(29, colors.size)
+        assertTrue(colors.all { it.matches(Regex("[0-9a-f]{6}")) })
+        assertEquals("00000a", colors[0])
+        assertEquals("ffffff", colors[16])
+        assertEquals("000000", colors[21])
+        assertEquals("abcdef", colors[28])
+    }
+
+    @Test
+    fun readsTheDialogAnWidgetAsksFor() {
         val definition = """
             {"type":"m.custom","url":"https://poll.example.org/#/create-poll?widgetId=${'$'}matrix_widget_id","name":"Create new poll",
              "buttons":[{"id":"net.nordeck.poll.submit","label":"Save","kind":"m.primary","disabled":true},

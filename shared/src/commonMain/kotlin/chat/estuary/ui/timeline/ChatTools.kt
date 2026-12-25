@@ -1,5 +1,6 @@
 package chat.estuary.ui.timeline
 
+import chat.estuary.platform.elapsedRealtimeMillis
 import chat.estuary.platform.rememberMediaPicker
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -83,12 +84,30 @@ import org.jetbrains.compose.resources.stringResource
 
 // --- Link previews -------------------------------------------------------------------------------
 
-/** Previews fetched this session (a missing one is cached as `null` too). */
+/**
+ * Previews asked for this session, by link. When there was none (the page has none, the homeserver
+ * couldn't get it, offline) that's remembered too, but only for a while: then it's asked again.
+ * Used on the main thread.
+ */
 private object LinkPreviews {
+    private class Answer(val preview: LinkPreview?, val atMs: Long)
+
     /** The latest ones: the app can stay up for weeks, and a preview can carry its picture. */
-    val cache = LruCache<String, Result<LinkPreview?>>(MAX_CACHED)
+    private val answers = LruCache<String, Answer>(MAX_CACHED)
+
+    /** The preview of [url], if there's one from before. */
+    fun known(url: String): LinkPreview? = answers[url]?.preview
+
+    /** Whether to ask for [url]'s preview: not known, nor asked for lately. */
+    fun shouldAsk(url: String): Boolean {
+        val last = answers[url] ?: return true
+        return last.preview == null && elapsedRealtimeMillis() - last.atMs >= RETRY_MS
+    }
+
+    fun put(url: String, preview: LinkPreview?) = answers.put(url, Answer(preview, elapsedRealtimeMillis()))
 
     private const val MAX_CACHED = 200
+    private const val RETRY_MS = 5 * 60_000L
 }
 
 private val FIRST_URL = Regex("""https?://[^\s<>"]+[^\s<>"'.,;:!?)\]}]""", RegexOption.IGNORE_CASE)
@@ -112,16 +131,22 @@ fun LinkPreviewCard(event: TimelineEvent, chat: ChatRef) {
     val body = (event.content as? EventContent.Message)?.body as? MessageBody.Text ?: return
     val url = remember(body.text) { FIRST_URL.find(body.text)?.value } ?: return
     if (parseMatrixLink(url) != null) return
-    val preview by produceState(event.linkPreview ?: LinkPreviews.cache[url]?.getOrNull(), url, event.linkPreview) {
-        if (event.linkPreview != null || chat.network != NetworkKind.MATRIX) return@produceState
-        val cached = LinkPreviews.cache[url]
-        if (cached != null) {
-            value = cached.getOrNull()
+    val preview by produceState(event.linkPreview ?: LinkPreviews.known(url), url, event.linkPreview) {
+        if (event.linkPreview != null || chat.network != NetworkKind.MATRIX) {
+            value = event.linkPreview
             return@produceState
         }
-        val result = runCatching { app.core.get().linkPreview(chat, url, PreviewPrefs.inEncrypted(app)) }
-        LinkPreviews.cache.put(url, result)
-        value = result.getOrNull()
+        value = LinkPreviews.known(url)
+        if (!LinkPreviews.shouldAsk(url)) return@produceState
+        // Only the core's own errors mean "none": scrolled away before the answer (cancelled), the
+        // link must be asked for the next time it's seen.
+        val found = try {
+            app.core.get().linkPreview(chat, url, PreviewPrefs.inEncrypted(app))
+        } catch (_: CoreException) {
+            null
+        }
+        LinkPreviews.put(url, found)
+        value = found
     }
     val shown = preview ?: return
     val uriHandler = LocalUriHandler.current
@@ -426,8 +451,16 @@ fun StickerGrid(accountId: String, load: suspend () -> List<ImagePack>, onSend: 
 // --- Private replies ---------------------------------------------------------------------------
 
 /** "Reply privately": the group message being answered in a direct chat. */
-/** What a message bubble needs from its chat: the chat, which messages are starred, sender taps. */
-class BubbleExtras(val chat: ChatRef, val starred: Set<String>, val onSender: (TimelineEvent) -> Unit)
+/**
+ * What a message bubble needs from its chat: the chat, which messages are starred, sender taps, and
+ * the way to verifying this device ([onVerifyDevice]; `null` where a chat is on its own).
+ */
+class BubbleExtras(
+    val chat: ChatRef,
+    val starred: Set<String>,
+    val onVerifyDevice: (() -> Unit)? = null,
+    val onSender: (TimelineEvent) -> Unit,
+)
 
 val LocalBubbleExtras = androidx.compose.runtime.compositionLocalOf<BubbleExtras?> { null }
 

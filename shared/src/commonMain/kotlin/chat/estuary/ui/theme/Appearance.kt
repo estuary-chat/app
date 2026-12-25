@@ -52,8 +52,8 @@ enum class BubbleColor { Accent, Subtle }
 
 /** Everything the user can change about how Estuary looks. Per device. */
 data class Appearance(
-    // The desktop follows its accent colour unless the user chooses otherwise; Android starts orange.
-    val source: ColorSource = if (systemColorsFromAccent && hasSystemColors) ColorSource.Wallpaper else ColorSource.Estuary,
+    /** The colors the user chose; `null` until they do ([source]). */
+    val chosenSource: ColorSource? = null,
     val customColor: Color = SeedPresets[4],
     val themeMode: ThemeMode = ThemeMode.System,
     /** Black backgrounds in dark mode (saves power on OLED screens). */
@@ -79,6 +79,10 @@ data class Appearance(
      */
     val autoHideRail: Boolean = false,
 ) {
+    /** Where the colors come from: the system's, where it has some, unless the user chose otherwise. */
+    val source: ColorSource
+        get() = chosenSource ?: if (hasSystemColors) ColorSource.Wallpaper else ColorSource.Estuary
+
     /** The seed for generated schemes; `null` for wallpaper colors. */
     val seed: Color?
         get() = when (source) {
@@ -100,10 +104,10 @@ class AppearanceStore(private val stored: KeyValueStore) {
     private val _state = MutableStateFlow(load(stored))
     val state: StateFlow<Appearance> = _state.asStateFlow()
 
-    fun setSource(source: ColorSource) = update { it.copy(source = source) }
+    fun setSource(source: ColorSource) = update { it.copy(chosenSource = source) }
 
     /** Picks [color] and switches to it. */
-    fun setCustomColor(color: Color) = update { it.copy(source = ColorSource.Custom, customColor = color) }
+    fun setCustomColor(color: Color) = update { it.copy(chosenSource = ColorSource.Custom, customColor = color) }
 
     fun update(change: (Appearance) -> Appearance) {
         save(stored, _state.updateAndGet(change))
@@ -111,9 +115,24 @@ class AppearanceStore(private val stored: KeyValueStore) {
 
     fun reset() = update { Appearance() }
 
-    private companion object {
-        fun save(stored: KeyValueStore, value: Appearance) = stored.edit {
-            putString("color_source", value.source.name)
+    internal companion object {
+        /**
+         * The colors stored as [source], if the user chose them ([chosen], stored since 0.10.0).
+         * Before, any change to the looks stored the colors in use too: where those started as
+         * Estuary's ([startedOrange], Android), Estuary's don't mean a choice.
+         */
+        fun chosenSource(source: ColorSource?, chosen: Boolean, startedOrange: Boolean): ColorSource? =
+            source.takeUnless { it == ColorSource.Estuary && startedOrange && !chosen }
+
+        private fun save(stored: KeyValueStore, value: Appearance) = stored.edit {
+            val source = value.chosenSource
+            if (source != null) {
+                putString("color_source", source.name)
+                putBoolean("color_chosen", true)
+            } else {
+                remove("color_source")
+                remove("color_chosen")
+            }
             putInt("custom_color", value.customColor.toArgb())
             putString("theme_mode", value.themeMode.name)
             putBoolean("pure_black", value.pureBlack)
@@ -130,10 +149,14 @@ class AppearanceStore(private val stored: KeyValueStore) {
             putBoolean("auto_hide_rail", value.autoHideRail)
         }
 
-        fun load(stored: KeyValueStore): Appearance {
+        private fun load(stored: KeyValueStore): Appearance {
             val d = Appearance()
             return Appearance(
-                source = stored.enum("color_source", d.source),
+                chosenSource = chosenSource(
+                    stored.getString("color_source")?.let { name -> ColorSource.entries.firstOrNull { it.name == name } },
+                    chosen = stored.getBoolean("color_chosen", false),
+                    startedOrange = !systemColorsFromAccent,
+                ),
                 customColor = if (stored.contains("custom_color")) Color(stored.getInt("custom_color", 0)) else d.customColor,
                 themeMode = stored.enum("theme_mode", d.themeMode),
                 pureBlack = stored.getBoolean("pure_black", d.pureBlack),
@@ -151,7 +174,7 @@ class AppearanceStore(private val stored: KeyValueStore) {
             )
         }
 
-        inline fun <reified E : Enum<E>> KeyValueStore.enum(key: String, default: E): E =
+        private inline fun <reified E : Enum<E>> KeyValueStore.enum(key: String, default: E): E =
             getString(key)?.let { name -> enumValues<E>().firstOrNull { it.name == name } } ?: default
     }
 }

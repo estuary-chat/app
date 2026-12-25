@@ -64,20 +64,20 @@ fun LockChatOption(chat: ChatRef, onDone: () -> Unit) {
         }
     }
     ListItem(
-        headlineContent = { Text(stringResource(Res.string.chat_lock_option)) },
         supportingContent = { Text(stringResource(Res.string.chat_lock_option_hint)) },
         leadingContent = { Icon(Icons.Default.Lock, contentDescription = null) },
         trailingContent = { Switch(checked = isLocked, onCheckedChange = { toggle() }) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable { toggle() },
-    )
+    ) {
+        Text(stringResource(Res.string.chat_lock_option))
+    }
 }
 
 /** The "Locked chats" row at the top of the chat list; [open]: its chats show below it. */
 @Composable
 fun LockedChatsRow(count: Int, open: Boolean, onToggle: () -> Unit) {
     ListItem(
-        headlineContent = { Text(stringResource(Res.string.chat_lock_row)) },
         supportingContent = if (open) null else {
             { Text(stringResource(Res.string.chat_lock_row_hint)) }
         },
@@ -87,7 +87,9 @@ fun LockedChatsRow(count: Int, open: Boolean, onToggle: () -> Unit) {
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onToggle),
-    )
+    ) {
+        Text(stringResource(Res.string.chat_lock_row))
+    }
 }
 
 /**

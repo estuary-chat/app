@@ -104,6 +104,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -155,11 +156,12 @@ class SearchViewModel(private val holder: CoreHolder) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            settledQuery.collect { query ->
+            // The latest one only: a slow search for a word since changed is dropped, not waited for.
+            settledQuery.collectLatest { query ->
                 moreJob?.cancel()
                 if (query.isEmpty()) {
                     _messages.value = MessageResults()
-                    return@collect
+                    return@collectLatest
                 }
                 _messages.value = MessageResults(query = query, loading = true)
                 _messages.value = try {

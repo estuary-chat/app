@@ -91,6 +91,7 @@ impl WhatsAppNetwork {
             is_group: entry.is_group,
             reply_to: None,
             forwarded: 0,
+            thread_root: None,
         };
         if let Err(e) = self.store.put_call(message).await {
             warn!("cannot keep a WhatsApp call in its chat: {e}");

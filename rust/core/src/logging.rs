@@ -6,8 +6,8 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Write},
-    path::PathBuf,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::{Mutex, Once, PoisonError},
 };
 
@@ -41,6 +41,54 @@ pub(crate) fn set_log_dir(dir: PathBuf) {
     if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
         *FILE.lock().unwrap_or_else(PoisonError::into_inner) = Some((file, path));
     }
+}
+
+/// The end of the log, `max` bytes at most.
+pub(crate) fn recent(max: usize) -> String {
+    let Some(path) = FILE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|(_, path)| path.clone())
+    else {
+        return String::new();
+    };
+    let mut log = tail(&path.with_extension("log.1"), max);
+    log.push_str(&tail(&path, max));
+    let start = log.len().saturating_sub(max);
+    // From the start of a line.
+    match log.get(start..).filter(|_| start == 0) {
+        Some(whole) => whole.to_owned(),
+        None => log
+            .char_indices()
+            .find(|(at, c)| *at >= start && *c == '\n')
+            .map_or_else(String::new, |(at, _)| log[at + 1..].to_owned()),
+    }
+}
+
+/// The last `max` bytes of the file at `path`; nothing if it can't be read.
+fn tail(path: &Path, max: usize) -> String {
+    let read = || -> io::Result<String> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(max as u64)))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    read().unwrap_or_default()
+}
+
+/// Notes where the core panicked in the log, before what Rust does by itself. Not what the panic
+/// says: it may quote the text it was working on.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(at) = info.location() {
+            tracing::error!(target: "estuary_core", "panicked at {}:{}:{}", at.file(), at.line(), at.column());
+        }
+        default(info);
+    }));
 }
 
 struct FileWriter;
@@ -132,5 +180,6 @@ pub(crate) fn init() {
             .with(output.with_filter(filter))
             .with(file)
             .try_init();
+        log_panics();
     });
 }

@@ -36,7 +36,7 @@ import chat.estuary.resources.*
 import kotlinx.coroutines.flow.first
 import org.jetbrains.compose.resources.stringResource
 
-/** The activity's [LockPrompt], for turning the app lock on (Settings › Preferences). */
+/** The activity's [LockPrompt], for turning the app lock on (Settings › Privacy). */
 val LocalLockPrompt = staticCompositionLocalOf<LockPrompt?> { null }
 
 /**

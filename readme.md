@@ -44,7 +44,7 @@ The rest is under [Known limitations](decisions.md#known-limitations).
 - **Chats and groups:** chat info, members and roles, invite links, Matrix room permissions and
   WhatsApp group settings, admin tools (deleting others' messages, reports to admins), and clearing
   or deleting WhatsApp chats along with the phone.
-- **WhatsApp Status and Channels** (off until you turn them on in Preferences): watch, react to
+- **WhatsApp Status and Channels** (off until you turn them on in Settings › WhatsApp): watch, react to
   and post status updates; follow channels by link, and read, react and vote in them.
 - **Calls:** Matrix calls that work with Element X and Element Call, and WhatsApp voice, video and
   group calls in Estuary (on the computer too, with screen sharing), joined by call link too, or
@@ -52,7 +52,7 @@ The rest is under [Known limitations](decisions.md#known-limitations).
 - **Notifications** with direct reply and bubbles. Matrix can use push (Firebase or UnifiedPush);
   WhatsApp keeps a connection open in the background.
 - **Privacy:** app lock, locked chats and screenshot blocking. Estuary sends nothing to its
-  developers: no analytics, no ads, no tracking, no update checks.
+  developers by itself: no analytics, no ads, no tracking.
 - **Backup file:** your accounts, chats and settings in one file locked with a passphrase, to move
   to a new device.
 - **On the computer:** a layout with a side rail and each screen beside the chat list, chats in
@@ -75,8 +75,14 @@ The rest is under [Known limitations](decisions.md#known-limitations).
   SHA-256 checksums.
 
 The APK and Google Play's version are signed with the same key, so either can update the other.
-Nothing updates itself, as Estuary has no update checks of its own: install a newer release over
-the old one, and your data stays.
+Outside the stores nothing updates itself. If you let it, Estuary looks for a newer release once a
+day and tells you: install it over the old one, and your data stays.
+
+## Reporting a problem
+
+Settings › About › Report a problem fills in an [issue](https://github.com/estuary-chat/app/issues)
+for you to look over and post. Report security problems in private, by email to
+<contact@sanyamseac.rf.gd> or on Matrix to `@sanyamseac:matrix.org`; the same page has both.
 
 ## Building
 

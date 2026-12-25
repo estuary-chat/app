@@ -34,6 +34,8 @@ internal class DesktopBackup(private val app: DesktopApp) : AppBackup {
                         BackupFile.addEntry(zip, BackupFile.MANIFEST, manifest.toByteArray())
                         BackupFile.addEntry(zip, BackupFile.STORE_KEY, storeKey)
                         BackupFile.addTree(zip, snapshot.resolve("core"), "core/")
+                        // The files themselves are read: with the changes made just now.
+                        app.flushStores()
                         DATA.listFiles().orEmpty()
                             .filter { it.isFile && it.name.endsWith(".properties") && it.nameWithoutExtension !in DEVICE_SETTINGS }
                             .forEach { BackupFile.addFile(zip, it, "prefs/${it.name}") }
@@ -162,6 +164,7 @@ internal class DesktopBackup(private val app: DesktopApp) : AppBackup {
                     }
                 }
             }
+            store.flush()
         }
     }
 }

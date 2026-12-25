@@ -12,7 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
 import coil3.compose.AsyncImage
@@ -21,9 +21,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.AnimationDisposalMode
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.Codec
+import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.Data
-import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
 import java.io.File
 
 /**
@@ -58,10 +60,31 @@ internal fun AnimatedPicture(path: String, contentDescription: String?, contentS
     }
 }
 
+/**
+ * A bitmap frames are shown from, one after another. Compose copies its pixels when it draws it.
+ * Never closed here (Java's collector does it): the window might still draw it once more.
+ */
+private class ShownFrame(width: Int, height: Int) {
+    private val bitmap = Bitmap().apply { allocPixels(ImageInfo.makeN32(width, height, ColorAlphaType.PREMUL)) }
+    private val canvas = Canvas(bitmap)
+    private val image = bitmap.asComposeImageBitmap()
+
+    fun copy(frame: Bitmap): ImageBitmap {
+        canvas.writePixels(frame, 0, 0)
+        return image
+    }
+}
+
 /** An animated GIF or WebP being decoded frame by frame. */
 private class SkiaAnimation private constructor(private val codec: Codec) {
     private val frames = codec.framesInfo
+
+    /** Where every frame is decoded, over the one before it. */
     private val canvas = Bitmap().apply { allocPixels(codec.imageInfo) }
+
+    /** The frame on screen and the next one, in turn: no new bitmap for each frame. */
+    private val shown by lazy { List(2) { ShownFrame(codec.width, codec.height) } }
+    private var turn = 0
     private var closed = false
 
     /** Shows each frame in turn for its time, as many rounds as the file says (forever: -1). */
@@ -78,7 +101,9 @@ private class SkiaAnimation private constructor(private val codec: Codec) {
                 val image = synchronized(this) {
                     if (closed) return
                     codec.readPixels(canvas, index, prior)
-                    Image.makeFromBitmap(canvas).use { it.toComposeImageBitmap() }
+                    // The other one: the window may be drawing the one it shows.
+                    turn = (turn + 1) % shown.size
+                    shown[turn].copy(canvas)
                 }
                 show(image)
                 previous = index

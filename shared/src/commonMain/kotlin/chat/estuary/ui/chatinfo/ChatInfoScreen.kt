@@ -1,10 +1,11 @@
 package chat.estuary.ui.chatinfo
 
-import chat.estuary.widgets.ExtensionsInfoSection
-import chat.estuary.widgets.extensionRequests
+import chat.estuary.widgets.WidgetsInfoSection
+import chat.estuary.widgets.widgetRequests
 import chat.estuary.platform.epochMillis
 import chat.estuary.platform.localDayTimeText
 import chat.estuary.platform.rememberMediaPicker
+import chat.estuary.ui.timeline.MessageText
 import chat.estuary.ui.channels.ChannelInfoScreen
 import chat.estuary.ui.channels.isWhatsAppChannel
 import chat.estuary.notifications.ChatWindowResult
@@ -58,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -76,7 +78,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.core.ChatChange
@@ -251,7 +252,8 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                                 val target = ChatTarget(chat, details.name, details.isDirect)
                                 when (app.chatWindows.open(target, details.avatarUrl)) {
                                     ChatWindowResult.Shown -> nav.bubbled()
-                                    ChatWindowResult.NeedsApproval -> snackbar.showSnackbar(bubbleHint)
+                                    // Long: it's for when the user comes back from Android's settings.
+                                    ChatWindowResult.NeedsApproval -> snackbar.showSnackbar(bubbleHint, duration = SnackbarDuration.Long)
                                     ChatWindowResult.Blocked -> Unit
                                 }
                             }
@@ -267,13 +269,13 @@ fun ChatInfoScreen(chat: ChatRef, nav: ChatInfoNavigation, modifier: Modifier = 
                     }
                 }
             }
-            // Matrix rooms' extensions (widgets): each opens in the chat.
+            // Matrix rooms' widgets: each opens in the chat.
             if (!details.isSpace && !whatsApp) {
                 item {
-                    ExtensionsInfoSection(
+                    WidgetsInfoSection(
                         chat,
                         onRequest = { request ->
-                            extensionRequests.value = request
+                            widgetRequests.value = request
                             nav.back()
                         },
                         card = { title, content -> Card(title) { content() } },
@@ -609,14 +611,15 @@ private fun Header(
         }
         details.topic?.let { topic ->
             var expanded by remember { mutableStateOf(false) }
-            Text(
-                topic,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                maxLines = if (expanded) Int.MAX_VALUE else 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 8.dp).clickable { expanded = !expanded },
-            )
+            // Its links open, and can be held; a tap elsewhere shows all of it.
+            Box(Modifier.padding(top = 8.dp).clickable { expanded = !expanded }) {
+                MessageText(
+                    topic,
+                    html = null,
+                    style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                )
+            }
         }
         if (details.topic == null && onEditTopic != null) {
             TextButton(onClick = onEditTopic, modifier = Modifier.padding(top = 4.dp)) {
@@ -779,7 +782,6 @@ fun InfoRow(
 ) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     ListItem(
-        headlineContent = { Text(title, color = if (enabled) color else color.copy(alpha = 0.5f)) },
         supportingContent = subtitle?.let { { Text(it) } },
         leadingContent = when {
             icon != null -> { { Icon(icon, null, tint = if (danger) color else MaterialTheme.colorScheme.onSurfaceVariant) } }
@@ -788,18 +790,21 @@ fun InfoRow(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier,
-    )
+    ) {
+        Text(title, color = if (enabled) color else color.copy(alpha = 0.5f))
+    }
 }
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
-        headlineContent = { Text(title) },
         supportingContent = subtitle?.let { { Text(it) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(enabled = enabled) { onChange(!checked) },
-    )
+    ) {
+        Text(title)
+    }
 }
 
 @Composable

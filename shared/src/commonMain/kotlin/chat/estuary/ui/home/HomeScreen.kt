@@ -57,6 +57,7 @@ import chat.estuary.ui.create.ShareLinkSheet
 import chat.estuary.ui.search.SearchTab
 import chat.estuary.ui.spaces.SpacesTab
 import kotlinx.coroutines.flow.map
+import chat.estuary.ui.notices.NoticeActions
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.vectorResource
 
@@ -83,12 +84,13 @@ fun HomeScreen(
     /** WhatsApp status updates: someone's (account id, author id), and posting one (account id). */
     onOpenStatus: (accountId: String, authorId: String) -> Unit = { _, _ -> },
     onPostStatus: (accountId: String) -> Unit = {},
+    notices: NoticeActions = NoticeActions(),
 ) {
     val app = LocalApp.current
     val inbox = coreViewModel { InboxViewModel(it, app.prefs.prefs.map { prefs -> prefs.pinFavourites }) }
     val inboxState by inbox.state.collectAsStateWithLifecycle()
     val core by produceState<EstuaryCore?>(null) { value = app.core.get() }
-    // The tab the app opens on (Settings › Preferences › Start-up); back leads to it.
+    // The tab the app opens on (Settings › Chat list › Start); back leads to it.
     val prefs by app.prefs.prefs.collectAsStateWithLifecycle()
     val home = when (prefs.startTab) {
         StartTab.Chats -> HomeTab.Chats
@@ -224,6 +226,7 @@ fun HomeScreen(
                 onOpenSpace = onOpenSpace,
                 onOpenStatus = onOpenStatus,
                 onPostStatus = onPostStatus,
+                notices = notices,
                 onSelectList = inbox::selectList,
                 onRefreshLists = inbox::refreshLists,
             )

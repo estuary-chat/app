@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.os.Debug
 import android.util.Log
+import chat.estuary.reports.Crashes
 import java.io.File
 
 /**
@@ -19,7 +20,7 @@ object MemoryReport {
     @Volatile
     private var reserve: ByteArray? = null
 
-    fun install(app: Application) {
+    fun install(app: Application, crashes: Crashes) {
         reserve = ByteArray(RESERVE_BYTES)
         val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         val dump = File(app.cacheDir, "oom.hprof").path
@@ -36,6 +37,8 @@ object MemoryReport {
             } catch (_: Throwable) {
                 // The crash itself still gets reported below.
             }
+            // For the report offered at the next start.
+            crashes.note(error)
             next?.uncaughtException(thread, error)
         }
     }

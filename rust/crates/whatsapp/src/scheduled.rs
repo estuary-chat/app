@@ -89,7 +89,7 @@ impl WhatsAppNetwork {
         }
         if !info.source.is_from_me {
             let placeholder = Incoming::New(super::messages::StoredBody::Scheduled { at_ms });
-            if let Err(e) = self.ingest(info, placeholder, None, None, 0, false, None).await {
+            if let Err(e) = self.ingest(info, placeholder, None, None, 0, false, None, None).await {
                 warn!("cannot show a scheduled WhatsApp message as waiting: {e}");
             }
         }
@@ -135,7 +135,7 @@ impl WhatsAppNetwork {
         info.source.sender_alt = row.sender_alt.as_deref().and_then(parse);
         info.push_name = row.push_name.as_str().into();
         info!("a scheduled WhatsApp message was revealed");
-        self.on_message(&info, &message).await;
+        self.on_message(&info, &message, None).await;
     }
 
     /// WhatsApp posted (or failed to post) one of the user's scheduled messages.
@@ -166,7 +166,7 @@ impl WhatsAppNetwork {
         };
         let info = message_info(chat, own.to_non_ad(), true, &row.id, row.at_ms);
         info!("a scheduled WhatsApp message of the user's went out");
-        self.on_message(&info, &message).await;
+        self.on_message(&info, &message, None).await;
     }
 
     /// Has WhatsApp hold `text` (with `mentions`) and send it to `chat` at `at_ms` (Unix ms),
@@ -179,9 +179,7 @@ impl WhatsAppNetwork {
         mention_list: &[estuary_base::api::types::Mention],
         at_ms: i64,
     ) -> Result<(), CoreError> {
-        let to: Jid = chat
-            .parse()
-            .map_err(|e| CoreError::invalid_argument(format!("bad chat id: {e}")))?;
+        let to = self.send_to(chat).await?;
         let (text, stored_mentions) = mentions::outgoing(text, mention_list, to.is_group());
         let message = if stored_mentions.is_empty() {
             wa::Message::text(text.clone())

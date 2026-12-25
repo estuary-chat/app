@@ -22,7 +22,11 @@ import chat.estuary.notifications.ChatWindows
 import chat.estuary.media.AndroidMediaTools
 import chat.estuary.media.MediaTools
 import chat.estuary.ui.whatsapp.ConnectionKeeper
+import chat.estuary.diagnostics.LastExits
+import chat.estuary.reports.Crashes
 import chat.estuary.updates.ReleaseNotes
+import chat.estuary.updates.UpdateChecks
+import java.io.File
 import chat.estuary.prefs.KeyValueStore
 import chat.estuary.calls.CallNotifier
 import chat.estuary.updates.WhatsNew
@@ -124,7 +128,7 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
     /** Message notifications; run by [SyncService] while it is up. */
     val messageNotifier: MessageNotifier<IconCompat> by lazy { MessageNotifier(core, notifier, visibleChats, prefs, isLocked = { chatLock.isLocked(it) }) }
 
-    /** Chat, media, notification, privacy and link preferences (Settings › Preferences). */
+    /** Chat, media, notification, privacy and link preferences (Settings). */
     override val prefs: AppPrefsStore by lazy { AppPrefsStore(SharedPreferencesStore(getSharedPreferences("app_prefs", MODE_PRIVATE))) }
 
     /** This version's "what's new", once after updating. */
@@ -132,12 +136,21 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
 
     override val releaseNotes: ReleaseNotes get() = whatsNew
 
+    /** In the app's own files: read as the app starts, written as it fails. */
+    override val crashes: Crashes by lazy { Crashes(File(filesDir, "last_crash.txt")) }
+
+    /** Not in the app from Google Play, which updates it (and allows no other way). */
+    override val updates: UpdateChecks? by lazy {
+        val installer = runCatching { packageManager.getInstallSourceInfo(packageName).installingPackageName }.getOrNull()
+        if (installer == PLAY_STORE) null else UpdateChecks(store(UpdateChecks.STORE), appVersion, core)
+    }
+
     override val connectionKeeper: ConnectionKeeper = object : ConnectionKeeper {
         override fun hold() = SyncService.keepAlive(this@EstuaryApplication)
         override fun release(after: kotlin.time.Duration) = SyncService.release(this@EstuaryApplication, after)
     }
 
-    /** The app lock (Settings › Preferences › Privacy); created in [onCreate], on the main thread. */
+    /** The app lock (Settings › Privacy); created in [onCreate], on the main thread. */
     lateinit var appLock: AppLock
         private set
 
@@ -214,7 +227,8 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
     override fun onCreate() {
         super.onCreate()
         platform.start()
-        chat.estuary.diagnostics.MemoryReport.install(this)
+        chat.estuary.diagnostics.MemoryReport.install(this, crashes)
+        appScope.launch(Dispatchers.IO) { LastExits.look(this@EstuaryApplication, crashes, store("last_exits")) }
         // A backup being restored goes in place before anything opens the data it replaces.
         chat.estuary.backup.Backup.applyPendingRestore(this)
         notifier.createChannels()
@@ -233,6 +247,7 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
         // Notifications run with the app, not only with the background connection: push (Matrix)
         // can wake the app without it.
         messageNotifier.start(appScope)
+        chat.estuary.push.Push.follow(this)
         // Push for Matrix, as the preference says, set up again when the accounts change.
         appScope.launch {
             combine(
@@ -261,5 +276,9 @@ class EstuaryApplication : Application(), SingletonImageLoader.Factory, AppServi
                     }
                 }
         }
+    }
+
+    private companion object {
+        const val PLAY_STORE = "com.android.vending"
     }
 }

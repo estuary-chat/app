@@ -1,6 +1,8 @@
 package chat.estuary.ui.matrix
 
 import androidx.compose.runtime.getValue
+import chat.estuary.app.AppRequests
+import chat.estuary.app.LocalApp
 import chat.estuary.ui.common.PasswordField
 import androidx.compose.runtime.setValue
 import chat.estuary.resources.*
@@ -45,6 +47,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -80,7 +84,11 @@ data class SessionsState(
 )
 
 /** The sessions (devices) of Matrix account [accountId]. */
-class SessionsViewModel(private val holder: CoreHolder, private val accountId: String) : ViewModel() {
+class SessionsViewModel(
+    private val holder: CoreHolder,
+    private val accountId: String,
+    private val requests: AppRequests,
+) : ViewModel() {
     private val _state = MutableStateFlow(SessionsState())
     val state: StateFlow<SessionsState> = _state.asStateFlow()
 
@@ -88,6 +96,11 @@ class SessionsViewModel(private val holder: CoreHolder, private val accountId: S
     val messages: Flow<String> = _messages.receiveAsFlow()
 
     private val _openUrls = Channel<String>(Channel.BUFFERED)
+
+    private val _verifying = Channel<Unit>(Channel.CONFLATED)
+
+    /** A session was asked to verify: the verification screen follows it ([AppRequests.pendingVerification]). */
+    val verifying: Flow<Unit> = _verifying.receiveAsFlow()
 
     /** Account pages to open in the browser (signing out an OAuth account's session). */
     val openUrls: Flow<String> = _openUrls.receiveAsFlow()
@@ -119,6 +132,12 @@ class SessionsViewModel(private val holder: CoreHolder, private val accountId: S
         }
     }
 
+    /** Asks the session [deviceId] to compare emojis with this one, which is verified. */
+    fun verify(deviceId: String) = act(null) {
+        requests.pendingVerification.value = accountId to holder.get().matrixSecurity(accountId).verifyDevice(deviceId)
+        _verifying.send(Unit)
+    }
+
     fun rename(deviceId: String, name: String, done: String) =
         act(done) { holder.get().matrixRenameSession(accountId, deviceId, name) }
 
@@ -135,12 +154,20 @@ class SessionsViewModel(private val holder: CoreHolder, private val accountId: S
 /**
  * The account's sessions: name, verification and when and where each was last seen, this one
  * first. Sessions can be renamed; others signed out (with the password, or on the server's
- * account page in the browser for OAuth accounts).
+ * account page in the browser for OAuth accounts), and unverified ones verified from this one
+ * ([onVerify] shows that). [signOut]: a session to ask about signing out straight away.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SessionsScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
-    val viewModel = coreViewModel(key = "sessions:$accountId") { SessionsViewModel(it, accountId) }
+fun SessionsScreen(
+    accountId: String,
+    onBack: () -> Unit,
+    onVerify: () -> Unit,
+    modifier: Modifier = Modifier,
+    signOut: String? = null,
+) {
+    val app = LocalApp.current
+    val viewModel = coreViewModel(key = "sessions:$accountId") { SessionsViewModel(it, accountId, app) }
     val renamedText = stringResource(Res.string.matrix_session_renamed)
     val signedOutText = stringResource(Res.string.matrix_session_signed_out)
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -164,6 +191,14 @@ fun SessionsScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
     var renaming by remember { mutableStateOf<MatrixSessionInfo?>(null) }
     var signingOut by remember { mutableStateOf<List<MatrixSessionInfo>?>(null) }
     val list = state.list
+    val verify by rememberUpdatedState(onVerify)
+    LaunchedEffect(viewModel) { viewModel.verifying.collect { verify() } }
+    var askedToSignOut by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(list) {
+        if (signOut == null || list == null || askedToSignOut) return@LaunchedEffect
+        askedToSignOut = true
+        signingOut = list.sessions.filter { it.deviceId == signOut && !it.isCurrent }.ifEmpty { null }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -225,6 +260,8 @@ fun SessionsScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
                             busy = state.busy,
                             onRename = { renaming = session },
                             onSignOut = { signingOut = listOf(session) },
+                            onVerify = { viewModel.verify(session.deviceId) }
+                                .takeIf { session.verified == false && current.any { it.verified == true } },
                         )
                     }
                 }
@@ -282,7 +319,13 @@ fun SessionsScreen(accountId: String, onBack: () -> Unit, modifier: Modifier = M
 }
 
 @Composable
-private fun SessionRow(session: MatrixSessionInfo, busy: Boolean, onRename: () -> Unit, onSignOut: (() -> Unit)?) {
+private fun SessionRow(
+    session: MatrixSessionInfo,
+    busy: Boolean,
+    onRename: () -> Unit,
+    onSignOut: (() -> Unit)?,
+    onVerify: (() -> Unit)? = null,
+) {
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val (icon, tint, status) = when (session.verified) {
@@ -307,6 +350,16 @@ private fun SessionRow(session: MatrixSessionInfo, busy: Boolean, onRename: () -
             Box {
                 IconButton(onClick = { menu = true }, enabled = !busy) { Icon(Icons.Default.MoreVert, contentDescription = null) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    if (onVerify != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.matrix_session_verify)) },
+                            leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                            onClick = {
+                                menu = false
+                                onVerify()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(Res.string.matrix_session_rename)) },
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },

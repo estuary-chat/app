@@ -56,6 +56,42 @@ fn name_reply_chats(client: &matrix_sdk::Client, diffs: &mut [TimelineDiff]) {
     }
 }
 
+/// Lets the user delete others' messages in `diffs`, where the room's power levels let them
+/// (`allowed`: moderators and admins).
+fn allow_deleting(diffs: &mut [TimelineDiff], allowed: bool) {
+    use estuary_base::api::types::{EventContent, MessageBody, TimelineItem, TimelineItemContent};
+    if !allowed {
+        return;
+    }
+    let allow = |item: &mut TimelineItem| {
+        if let TimelineItemContent::Event { event } = &mut item.content
+            && event.event_id.is_some()
+            && matches!(&event.content, EventContent::Message { body } if !matches!(body, MessageBody::Redacted))
+        {
+            event.can_delete = true;
+        }
+    };
+    for diff in diffs {
+        match diff {
+            TimelineDiff::Append { items } | TimelineDiff::Reset { items } => {
+                items.iter_mut().for_each(allow);
+            }
+            TimelineDiff::PushFront { item }
+            | TimelineDiff::PushBack { item }
+            | TimelineDiff::Insert { item, .. }
+            | TimelineDiff::Set { item, .. } => allow(item),
+            _ => {}
+        }
+    }
+}
+
+/// Whether the user may delete other people's messages in `room`.
+async fn may_delete_others(room: &Room) -> bool {
+    room.power_levels()
+        .await
+        .is_ok_and(|levels| levels.user_can_redact_event_of_other(room.own_user_id()))
+}
+
 fn name_reply_chat(client: &matrix_sdk::Client, item: &mut estuary_base::api::types::TimelineItem) {
     use estuary_base::api::types::TimelineItemContent;
     if let TimelineItemContent::Event { event } = &mut item.content
@@ -231,6 +267,17 @@ impl MatrixTimeline {
     }
 }
 
+/// Someone "@" can mention, with what the search looks in.
+struct Mentionable {
+    member: estuary_base::api::types::Member,
+    /// Their name and ID in lower case.
+    sought: String,
+}
+
+/// How long the people "@" suggests are kept: each letter typed asks again, and reading a big
+/// room's members from the store takes a while.
+const MENTIONABLE_FRESH: Duration = Duration::from_secs(60);
+
 pub(super) struct MatrixTimeline {
     timeline: Arc<Timeline>,
     own: Option<OwnedUserId>,
@@ -248,6 +295,8 @@ pub(super) struct MatrixTimeline {
     _subscription: Option<super::subscriptions::RoomSubscription>,
     /// Getting the room ready to send encrypted messages while the user types.
     prepare: Arc<Prepare>,
+    /// The room's people for "@", and when they were read.
+    mentionable: tokio::sync::Mutex<Option<(Instant, Arc<Vec<Mentionable>>)>>,
 }
 
 /// [`MatrixTimeline::prepare_encryption`]'s state: one run at a time, and when the last began.
@@ -326,38 +375,58 @@ async fn learn_names<'a>(
     items: impl IntoIterator<Item = &'a Arc<TimelineItem>>,
 ) {
     let mut names = names.lock().await;
-    for item in items {
-        let Some(event) = item.as_event() else {
-            continue;
-        };
-        for user in people_of(event) {
-            if names.contains_key(&user) {
-                continue;
-            }
-            let member = room.get_member_no_sync(&user).await.ok().flatten();
-            let mut known = convert::Known {
-                name: member
-                    .as_ref()
-                    .and_then(|m| m.display_name())
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(ToOwned::to_owned),
-                avatar: member
-                    .as_ref()
-                    .and_then(|m| m.avatar_url().map(ToString::to_string)),
-            };
-            if known.name.is_none() {
-                match people.cached(room.room_id(), &user) {
-                    Some(person) => {
-                        known.name = person.name;
-                        known.avatar = known.avatar.or(person.avatar);
-                    }
-                    None => people.request(room, &user),
+    let mut unknown: Vec<OwnedUserId> = items
+        .into_iter()
+        .filter_map(|item| item.as_event())
+        .flat_map(people_of)
+        .filter(|user| !names.contains_key(user))
+        .collect();
+    unknown.sort();
+    unknown.dedup();
+    if unknown.is_empty() {
+        return;
+    }
+    // One read for everyone: a busy room's readers alone can be a hundred, and a whole member
+    // each takes several reads of the encrypted store.
+    let client = room.client();
+    let profiles = client
+        .state_store()
+        .get_profiles(room.room_id(), &unknown)
+        .await
+        .unwrap_or_default();
+    let mut found: Vec<(OwnedUserId, convert::Known)> = Vec::with_capacity(unknown.len());
+    for user in &unknown {
+        let mut known = match profiles.get(&**user) {
+            Some(profile) => convert::Known {
+                name: named(profile.content.displayname.as_deref()),
+                avatar: profile.content.avatar_url.as_ref().map(ToString::to_string),
+            },
+            None => {
+                let member = room.get_member_no_sync(user).await.ok().flatten();
+                convert::Known {
+                    name: named(member.as_ref().and_then(|m| m.display_name())),
+                    avatar: member
+                        .as_ref()
+                        .and_then(|m| m.avatar_url().map(ToString::to_string)),
                 }
             }
-            names.insert(user, known);
+        };
+        if known.name.is_none() {
+            match people.cached(room.room_id(), user) {
+                Some(person) => {
+                    known.name = person.name;
+                    known.avatar = known.avatar.or(person.avatar);
+                }
+                None => people.request(room, user),
+            }
         }
+        found.push((user.clone(), known));
     }
+    names.extend(found);
+}
+
+fn named(name: Option<&str>) -> Option<String> {
+    name.map(str::trim).filter(|name| !name.is_empty()).map(ToOwned::to_owned)
 }
 
 /// Takes the names found in the background (`first` and any others waiting) into `names`, and
@@ -433,6 +502,43 @@ async fn refresh(
 }
 
 impl MatrixTimeline {
+    /// Everyone else in the room, for "@" suggestions.
+    async fn mentionable(&self) -> Result<Arc<Vec<Mentionable>>, CoreError> {
+        use matrix_sdk::RoomMemberships;
+        let mut known = self.mentionable.lock().await;
+        if let Some((at, people)) = &*known
+            && at.elapsed() < MENTIONABLE_FRESH
+        {
+            return Ok(people.clone());
+        }
+        let members = self
+            .timeline
+            .room()
+            .members(RoomMemberships::JOIN)
+            .await
+            .map_err(|e| CoreError::network(format!("cannot load the members: {e}")))?;
+        let people: Vec<Mentionable> = members
+            .iter()
+            .filter(|m| Some(m.user_id()) != self.own.as_deref())
+            .map(|m| {
+                let name = m
+                    .display_name()
+                    .map_or_else(|| m.user_id().localpart().to_owned(), ToOwned::to_owned);
+                Mentionable {
+                    sought: format!("{}\n{}", name.to_lowercase(), m.user_id().as_str().to_lowercase()),
+                    member: estuary_base::api::types::Member {
+                        user_id: m.user_id().to_string(),
+                        name,
+                        avatar_url: m.avatar_url().map(ToString::to_string),
+                    },
+                }
+            })
+            .collect();
+        let people = Arc::new(people);
+        *known = Some((Instant::now(), people.clone()));
+        Ok(people)
+    }
+
     pub(super) fn new(
         timeline: Timeline,
         own: Option<OwnedUserId>,
@@ -449,6 +555,7 @@ impl MatrixTimeline {
             pins: super::pins::local(),
             _subscription: None,
             prepare: Arc::default(),
+            mentionable: tokio::sync::Mutex::default(),
         }
     }
 
@@ -522,6 +629,9 @@ fn fetch_quotes<'a>(
         {
             let (timeline, id) = (timeline.clone(), id.to_owned());
             runtime::handle().spawn(async move {
+                let Ok(_slot) = QUOTES.acquire().await else {
+                    return;
+                };
                 if let Err(e) = timeline.fetch_details_for_event(&id).await {
                     tracing::debug!("cannot load a quoted message: {e}");
                 }
@@ -529,6 +639,9 @@ fn fetch_quotes<'a>(
         }
     }
 }
+
+/// Quoted messages fetched at once, at most: a chat full of replies would ask for dozens.
+static QUOTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 /// What a timeline subscription follows after its first items: the timeline's changes, and
 /// names found in the background.
@@ -543,6 +656,8 @@ struct Updates {
     people: Arc<People>,
     room: Room,
     own: Option<OwnedUserId>,
+    /// Whether the user may delete others' messages (as the chat opened).
+    deletes_others: bool,
 }
 
 impl Updates {
@@ -554,7 +669,7 @@ impl Updates {
                     return Some(self.apply(diffs?).await);
                 }
                 first = self.learned.recv() => {
-                    let diffs = refresh(
+                    let mut diffs = refresh(
                         first,
                         &mut self.learned,
                         &self.room,
@@ -565,6 +680,7 @@ impl Updates {
                     )
                     .await;
                     if !diffs.is_empty() {
+                        allow_deleting(&mut diffs, self.deletes_others);
                         return Some(diffs);
                     }
                 }
@@ -589,6 +705,7 @@ impl Updates {
             .map(|diff| convert::timeline_diff(diff, self.own.as_deref(), &names))
             .collect();
         name_reply_chats(&self.room.client(), &mut diffs);
+        allow_deleting(&mut diffs, self.deletes_others);
         diffs
     }
 }
@@ -614,6 +731,7 @@ impl NetworkTimeline for MatrixTimeline {
         let room = self.timeline.room().clone();
         learn_names(&room, &self.people, &self.names, initial.iter()).await;
         let own = self.own.clone();
+        let deletes_others = may_delete_others(&room).await;
         let reset = {
             let names = self.names.lock().await;
             let mut reset = [TimelineDiff::Reset {
@@ -623,6 +741,7 @@ impl NetworkTimeline for MatrixTimeline {
                     .collect(),
             }];
             name_reply_chats(&room.client(), &mut reset);
+            allow_deleting(&mut reset, deletes_others);
             let [reset] = reset;
             reset
         };
@@ -636,6 +755,7 @@ impl NetworkTimeline for MatrixTimeline {
             people: self.people.clone(),
             room,
             own,
+            deletes_others,
         };
         stream::once(future::ready(vec![reset]))
             .chain(stream::unfold(state, |mut state| async move {
@@ -739,9 +859,7 @@ impl NetworkTimeline for MatrixTimeline {
     async fn mark_as_read(&self) -> Result<(), CoreError> {
         // Read at once in the inbox; the receipt follows (and is retried if it can't go now).
         let room = self.timeline.room().room_id().to_owned();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let now = super::now_ms();
         let latest = self
             .timeline
             .items()
@@ -750,13 +868,14 @@ impl NetworkTimeline for MatrixTimeline {
             .rev()
             .find_map(|item| item.as_event().map(|e| convert::millis(e.timestamp())))
             .unwrap_or(0);
-        self.reads.mark(
-            room.clone(),
-            now.max(latest),
-            self.timeline.latest_event_id().await,
-        );
+        let event = self.timeline.latest_event_id().await;
+        self.reads.mark(room.clone(), now.max(latest), event.clone());
         match self.timeline.mark_as_read(self.reads.receipt_type()).await {
-            Ok(_) => self.reads.sent(&room),
+            Ok(_) => {
+                if let Some(event) = event {
+                    self.reads.sent(&room, &event);
+                }
+            }
             Err(e) => tracing::debug!("read receipt not sent yet: {e}"),
         }
         Ok(())
@@ -895,31 +1014,14 @@ impl NetworkTimeline for MatrixTimeline {
         query: &str,
         limit: usize,
     ) -> Result<Vec<estuary_base::api::types::Member>, CoreError> {
-        use matrix_sdk::RoomMemberships;
         let query = query.trim().trim_start_matches('@').to_lowercase();
-        let members = self
-            .timeline
-            .room()
-            .members(RoomMemberships::JOIN)
-            .await
-            .map_err(|e| CoreError::network(format!("cannot load the members: {e}")))?;
-        Ok(members
+        Ok(self
+            .mentionable()
+            .await?
             .iter()
-            .filter(|m| Some(m.user_id()) != self.own.as_deref())
-            .filter(|m| {
-                query.is_empty()
-                    || m.user_id().as_str().to_lowercase().contains(&query)
-                    || m.display_name()
-                        .is_some_and(|n| n.to_lowercase().contains(&query))
-            })
+            .filter(|person| query.is_empty() || person.sought.contains(&query))
             .take(limit)
-            .map(|m| estuary_base::api::types::Member {
-                user_id: m.user_id().to_string(),
-                name: m
-                    .display_name()
-                    .map_or_else(|| m.user_id().localpart().to_owned(), ToOwned::to_owned),
-                avatar_url: m.avatar_url().map(ToString::to_string),
-            })
+            .map(|person| person.member.clone())
             .collect())
     }
 

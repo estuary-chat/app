@@ -7,6 +7,8 @@ import chat.estuary.platform.toast
 import chat.estuary.app.LocalApp
 import chat.estuary.resources.*
 import chat.estuary.ui.common.AppPopup
+import chat.estuary.ui.common.ScaffoldPadding
+import chat.estuary.ui.common.ScaffoldTopPadding
 import chat.estuary.ui.common.UnreadFilterButton
 import chat.estuary.ui.common.arrowKeysMoveFocus
 import chat.estuary.ui.status.StatusStrip
@@ -115,6 +117,8 @@ import chat.estuary.ui.theme.EstuaryTheme
 import chat.estuary.core.CoreException
 import chat.estuary.core.ChatList
 import kotlinx.coroutines.delay
+import chat.estuary.ui.notices.InboxNotices
+import chat.estuary.ui.notices.NoticeActions
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -150,6 +154,7 @@ fun ChatsTab(
     /** WhatsApp status updates: someone's (account id, author id), and posting one (account id). */
     onOpenStatus: (accountId: String, authorId: String) -> Unit = { _, _ -> },
     onPostStatus: (accountId: String) -> Unit = {},
+    notices: NoticeActions = NoticeActions(),
 ) {
     val filteredAccount = state.accounts.firstOrNull { it.id == state.account }
     // Lists change with the chats in them (here or on the phone), and when edited here.
@@ -190,7 +195,7 @@ fun ChatsTab(
     val desktop = app.platform.mouseAndKeyboard
     var expandedGroups by remember { mutableStateOf(emptySet<ChatRef>()) }
     // The space or community of each chat: shown on its row and after its name, and the grouped
-    // spaces' chats under one row (Settings › Preferences › Chats). The list is never filtered to
+    // spaces' chats under one row (Settings › Chat list). The list is never filtered to
     // one space (that's the space's own screen, whose rows don't show it). A chat's long-press
     // options can group its space, so they need the spaces too.
     val spaces = rememberSpaces(enabled = appPrefs.showChatSpace || appPrefs.groupsAnySpace || optionsFor != null)
@@ -253,12 +258,13 @@ fun ChatsTab(
             )
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        Column(Modifier.fillMaxSize().padding(remember(padding) { ScaffoldTopPadding(padding) })) {
             ConnectionBanner(
                 state.connectionIssue,
                 showAccount = state.accounts.size > 1,
                 onRelink = onRelinkWhatsApp,
             )
+            InboxNotices(state.accounts, notices)
             if (!desktop) {
                 FilterRow(
                     state.filters,
@@ -296,7 +302,7 @@ fun ChatsTab(
                     val showLocked = lockedOpen && chatsUnlocked
                     val auth = rememberChatLockAuth()
                     val openTitle = stringResource(Res.string.chat_lock_prompt_open)
-                    // Swiping a chat, like mail (Settings › Preferences › Chats).
+                    // Swiping a chat, like mail (Settings › Gestures).
                     // Rooms with a call going on show a "join" button (Matrix calls on).
                     val joinCall = { chat: ChatSummary ->
                         if (appPrefs.matrixCalls && chat.chat in activeCalls) {
@@ -335,24 +341,26 @@ fun ChatsTab(
                     }
                     // Per chat loaded, not per row: a page that only adds to groups still asks again.
                     LoadMoreEffect(listState, enabled = state.hasMore, itemCount = chats.size, onLoadMore = onLoadMore)
+                    // WhatsApp status updates on top (Settings › WhatsApp), in the full list
+                    // (or one WhatsApp account's). Followed here rather than in their row, which is
+                    // thrown away when scrolled past: coming back up it would be empty for a moment,
+                    // and the chats would jump.
+                    val statusAccount = (filteredAccount ?: state.accounts.firstOrNull { it.network == NetworkKind.WHATS_APP })
+                        ?.takeIf { it.network == NetworkKind.WHATS_APP }
+                    val showStatuses = statusAccount != null && state.filters.isEmpty() && state.list == null && appPrefs.whatsAppStatus
+                    val statuses = rememberStatuses(enabled = showStatuses)
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(
-                            top = 4.dp,
-                            bottom = padding.calculateBottomPadding() + bottomClearance,
-                        ),
+                        contentPadding = remember(padding, bottomClearance) {
+                            ScaffoldPadding(padding, top = 4.dp, bottom = bottomClearance, withTop = false)
+                        },
                         // ↑ and ↓ go from chat to chat (Enter opens one, Shift+F10 its options).
                         modifier = Modifier.fillMaxSize().arrowKeysMoveFocus(),
                     ) {
-                        // WhatsApp status updates on top (Preferences â€º WhatsApp Status), in the
-                        // full list (or one WhatsApp account's).
-                        val statusAccount = (filteredAccount ?: state.accounts.firstOrNull { it.network == NetworkKind.WHATS_APP })
-                            ?.takeIf { it.network == NetworkKind.WHATS_APP }
-                        if (statusAccount != null && state.filters.isEmpty() && state.list == null && appPrefs.whatsAppStatus) {
+                        if (statusAccount != null && showStatuses) {
                             item(key = "status:strip", contentType = "status") {
-                                val authors = rememberStatuses(enabled = true)
                                 StatusStrip(
-                                    authors = if (filteredAccount == null) authors else authors.filter { it.accountId == filteredAccount.id },
+                                    authors = if (filteredAccount == null) statuses else statuses.filter { it.accountId == filteredAccount.id },
                                     onOpen = { onOpenStatus(it.accountId, it.userId) },
                                     onPost = { onPostStatus(statusAccount.id) },
                                 )
@@ -733,15 +741,8 @@ private fun MarkUnreadOption(chat: ChatSummary, onDismiss: () -> Unit) {
                 val _ = runCatching {
                     val core = app.core.get()
                     if (unread) {
-                        core.setMarkedUnread(chat.chat, false)
-                        // Reading it also sends the receipt (both networks).
-                        core.openTimeline(chat.chat).let { timeline ->
-                            try {
-                                timeline.markAsRead()
-                            } finally {
-                                timeline.close()
-                            }
-                        }
+                        // Shows as read at once; the receipts follow (both networks).
+                        core.markChatRead(chat.chat)
                     } else {
                         core.setMarkedUnread(chat.chat, true)
                     }

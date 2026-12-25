@@ -6,6 +6,8 @@ import chat.estuary.app.LocalApp
 import chat.estuary.resources.*
 import chat.estuary.ui.common.chatNameStyle
 import chat.estuary.ui.common.FilterButton
+import chat.estuary.ui.common.ScaffoldPadding
+import chat.estuary.ui.common.ScaffoldTopPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -149,7 +151,7 @@ fun SpacesTab(
     ) { padding ->
         // The chips sit on the page above the list, as on the Chats tab (the list doesn't scroll
         // under them).
-        Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        Column(Modifier.fillMaxSize().padding(remember(padding) { ScaffoldTopPadding(padding) })) {
             if (!desktop) {
                 SpaceFilterRow(
                     sort = prefs.spacesSort,
@@ -175,10 +177,9 @@ fun SpacesTab(
                     body = stringResource(Res.string.spaces_empty_hint),
                 )
                 else -> LazyColumn(
-                    contentPadding = PaddingValues(
-                        top = 4.dp,
-                        bottom = padding.calculateBottomPadding() + bottomClearance,
-                    ),
+                    contentPadding = remember(padding, bottomClearance) {
+                        ScaffoldPadding(padding, top = 4.dp, bottom = bottomClearance, withTop = false)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     items(list, key = { "${it.space.accountId}:${it.space.id}" }) { space ->

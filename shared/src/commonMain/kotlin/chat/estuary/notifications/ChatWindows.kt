@@ -5,10 +5,10 @@ enum class ChatWindowResult {
     /** It opened. */
     Shown,
 
-    /** Android: posted, but it bubbles only once the user allows bubbles for this conversation. */
+    /** Android wants the user's yes first: its bubble settings open, and the chat's notification says how. */
     NeedsApproval,
 
-    /** Turned off for the app (Android then shows its bubble settings). */
+    /** Notifications are off for the app (Android then shows their settings). */
     Blocked,
 }
 
@@ -24,7 +24,7 @@ interface ChatWindows {
     /** Opens [target] on its own ([avatarUrl]: its picture, for the bubble). */
     suspend fun open(target: ChatTarget, avatarUrl: String?): ChatWindowResult
 
-    /** [target] is on screen: its notification goes, unless it's what a bubble shows. */
+    /** [target] is on screen: its notification goes (behind a bubble it's hidden). */
     fun clearNotification(target: ChatTarget)
 }
 

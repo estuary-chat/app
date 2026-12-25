@@ -219,8 +219,9 @@
             android:supportsPictureInPicture="true"
             android:taskAffinity="chat.estuary.call"
             android:theme="@style/Theme.Estuary" />
-        <!-- Matrix push through Firebase (Estuary's gateway). No token is made unless Firebase
-             push is the chosen delivery; nothing is sent to Firebase Analytics. -->
+        <!-- Matrix push through Firebase (Estuary's gateway), to this installation's id. Nothing is
+             registered unless Firebase push is the chosen delivery; nothing is sent to Firebase
+             Analytics. -->
         <service
             android:name=".push.FirebasePushService"
             android:exported="false">
@@ -231,6 +232,9 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
+        <meta-data
+            android:name="firebase_messaging_installation_id_enabled"
+            android:value="true" />
         <meta-data
             android:name="firebase_analytics_collection_enabled"
             android:value="false" />

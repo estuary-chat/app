@@ -81,9 +81,8 @@ pub(crate) fn forwarding_score(message: &wa::Message) -> u32 {
     }
 }
 
-/// Marks `message` (one being sent) as forwarded: WhatsApp shows "Forwarded" above it.
-pub(crate) fn mark_forwarded(message: &mut wa::Message) {
-    // A plain text has no context: it becomes an extended text.
+/// Makes a plain text an extended one, which can carry a context (mentions, a quote, …).
+pub(crate) fn extend_text(message: &mut wa::Message) {
     if let Some(text) = message.conversation.take() {
         message.extended_text_message = MessageField::some(whatsapp_rust::waproto::proto!(
             wa::message::ExtendedTextMessage {
@@ -92,6 +91,11 @@ pub(crate) fn mark_forwarded(message: &mut wa::Message) {
             }
         ));
     }
+}
+
+/// Marks `message` (one being sent) as forwarded: WhatsApp shows "Forwarded" above it.
+pub(crate) fn mark_forwarded(message: &mut wa::Message) {
+    extend_text(message);
     let contexts = [
         message
             .extended_text_message

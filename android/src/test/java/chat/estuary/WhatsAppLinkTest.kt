@@ -82,11 +82,23 @@ class WhatsAppLinkTest {
     }
 
     @Test
+    fun readsCallLinks() {
+        val voice = WhatsAppLink.CallLink("https://call.whatsapp.com/voice/abcdef", video = false)
+        assertEquals(voice, parseWhatsAppLink("https://call.whatsapp.com/voice/abcdef"))
+        assertEquals(voice, parseWhatsAppLink("https://web.whatsapp.com/call/voice/abcdef"))
+        assertEquals(
+            WhatsAppLink.CallLink("https://call.whatsapp.com/video/abc_-1", video = true),
+            parseWhatsAppLink("https://call.whatsapp.com/video/abc_-1"),
+        )
+    }
+
+    @Test
     fun leavesOtherLinks() {
         assertNull(parseWhatsAppLink("https://wa.me/"))
         assertNull(parseWhatsAppLink("https://wa.me/0123456789"))
         assertNull(parseWhatsAppLink("https://wa.me/someusername"))
-        assertNull(parseWhatsAppLink("https://call.whatsapp.com/voice/abcdef"))
+        assertNull(parseWhatsAppLink("https://call.whatsapp.com/"))
+        assertNull(parseWhatsAppLink("https://call.whatsapp.com/chat/abcdef"))
         assertNull(parseWhatsAppLink("https://web.whatsapp.com/"))
         assertNull(parseWhatsAppLink("https://www.whatsapp.com/download"))
         assertNull(parseWhatsAppLink("https://example.com/wa.me/15551234567"))

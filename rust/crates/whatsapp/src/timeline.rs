@@ -2,6 +2,9 @@
 //!
 //! The timeline shows a window of the newest messages that grows backwards with pagination. On
 //! every store change for the chat the window is rebuilt and diffed against what the UI has.
+//!
+//! The answers to a community's announcement have a timeline of their own, their post first
+//! ([`WhatsAppTimeline::root`]). In the chat the post only says how many there are.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -11,7 +14,16 @@ use std::{
 use async_trait::async_trait;
 use chrono::{Local, TimeZone};
 use futures_util::{StreamExt, stream::BoxStream};
-use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+use tokio::{
+    sync::{
+        broadcast::{
+            self,
+            error::{RecvError, TryRecvError},
+        },
+        mpsc, watch,
+    },
+    time::{Duration, Instant},
+};
 use whatsapp_rust::Jid;
 
 use super::{
@@ -19,6 +31,7 @@ use super::{
     mentions::{self, MentionNames},
     messages::{
         MessageRow, MessageStore, PollVoteRow, ReactionRow, ReceiptRow, Status, StoredBody,
+        ThreadRow,
     },
     person_label,
 };
@@ -26,7 +39,7 @@ use estuary_base::{
     api::types::{
         EventContent, MessageBody, PersonPresence, ReactionGroup, Reactor, ReadReceipt,
         ReplyPreview, SendState, TypingActivity,
-        StateChange,
+        StateChange, ThreadInfo,
         TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
     },
     error::CoreError,
@@ -37,10 +50,16 @@ use estuary_base::{
 /// Messages shown when a chat opens.
 const INITIAL_MESSAGES: usize = 50;
 
+/// How long changes are gathered after the window was loaded, before it's loaded again: one
+/// message in a big group brings hundreds of receipts, each a change of the chat.
+const SETTLE: Duration = Duration::from_millis(100);
+
 pub(crate) struct WhatsAppTimeline {
     network: Weak<WhatsAppNetwork>,
     store: MessageStore,
     chat: String,
+    /// The post (a community's announcement) this shows with its answers; `None`: the chat.
+    root: Option<String>,
     is_group: bool,
     /// A WhatsApp channel: posts with WhatsApp's counts, older ones fetched from its server.
     is_channel: bool,
@@ -85,7 +104,7 @@ impl WhatsAppTimeline {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     let (rows, _) = self
                         .store
-                        .page(&self.chat, Some(start), usize::from(count))
+                        .page(&self.chat, None, Some(start), usize::from(count))
                         .await
                         .ok()?;
                     if !rows.is_empty() {
@@ -103,6 +122,7 @@ impl WhatsAppTimeline {
         network: Weak<WhatsAppNetwork>,
         store: MessageStore,
         chat: &str,
+        root: Option<String>,
     ) -> Result<Arc<Self>, CoreError> {
         let is_group = chat
             .parse::<Jid>()
@@ -112,6 +132,7 @@ impl WhatsAppTimeline {
             network,
             store,
             chat: chat.to_owned(),
+            root,
             is_group,
             is_channel: super::channels::is_channel(chat),
             window: Arc::default(),
@@ -145,19 +166,67 @@ impl WhatsAppTimeline {
             .upgrade()
             .ok_or_else(|| CoreError::not_signed_in("this WhatsApp account was removed"))
     }
+
+    /// [`Self::network`], for what WhatsApp only takes in a chat: an announcement is answered
+    /// with text and files.
+    fn chat_network(&self) -> Result<Arc<WhatsAppNetwork>, CoreError> {
+        if self.root.is_some() {
+            return Err(CoreError::unsupported(
+                "an announcement can only be answered with text or files",
+            ));
+        }
+        self.network()
+    }
 }
 
-/// Loads the window's messages; loads the newest page first if nothing is loaded yet.
+/// Waits for a reason to load the window again after it was at `loaded`: a change `concerns` it,
+/// or it grew (`reload`). The first change shows at once; those that follow within [`SETTLE`] of
+/// a load are taken together. `false`: there won't be any more.
+async fn next_change(
+    changes: &mut broadcast::Receiver<Arc<str>>,
+    reload: &mut watch::Receiver<u64>,
+    loaded: Instant,
+    concerns: impl Fn(&str) -> bool,
+) -> bool {
+    let mut due = false;
+    loop {
+        tokio::select! {
+            biased;
+            changed = reload.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                break;
+            }
+            () = tokio::time::sleep_until(loaded + SETTLE), if due => break,
+            change = changes.recv() => match change {
+                Ok(changed) => due |= concerns(&changed),
+                Err(RecvError::Lagged(_)) => due = true,
+                Err(RecvError::Closed) => return false,
+            },
+        }
+    }
+    // The load about to happen shows what is queued by now.
+    while !matches!(
+        changes.try_recv(),
+        Err(TryRecvError::Empty | TryRecvError::Closed)
+    ) {}
+    true
+}
+
+/// Loads the window's messages (of post `root` and its answers, or of the chat); loads the
+/// newest page first if nothing is loaded yet.
 async fn load(
     store: &MessageStore,
     chat: &str,
+    root: Option<&str>,
     window: &Mutex<Window>,
 ) -> Result<Vec<MessageRow>, CoreError> {
     let start = window.lock().unwrap_or_else(PoisonError::into_inner).start;
     match start {
-        Some(start) => store.since(chat, start).await,
+        Some(start) => store.since(chat, root, start).await,
         None => {
-            let (rows, more) = store.page(chat, None, INITIAL_MESSAGES).await?;
+            let (rows, more) = store.page(chat, root, None, INITIAL_MESSAGES).await?;
             let mut window = window.lock().unwrap_or_else(PoisonError::into_inner);
             window.start = rows.first().map(|row| (row.timestamp_ms, row.rowid));
             window.reached_start = !more;
@@ -170,9 +239,10 @@ async fn load(
 impl NetworkTimeline for WhatsAppTimeline {
     async fn subscribe(&self) -> BoxStream<'static, Vec<TimelineDiff>> {
         let (tx, rx) = mpsc::channel(16);
-        let (store, chat, window, is_group) = (
+        let (store, chat, root, window, is_group) = (
             self.store.clone(),
             self.chat.clone(),
+            self.root.clone(),
             self.window.clone(),
             self.is_group,
         );
@@ -187,9 +257,12 @@ impl NetworkTimeline for WhatsAppTimeline {
         } else {
             None
         };
-        let own = match self.network.upgrade() {
-            Some(network) => network.own_id().await.ok(),
-            None => None,
+        let (own, own_name) = match self.network.upgrade() {
+            Some(network) => (
+                network.own_id().await.ok(),
+                network.account.borrow().display_name.clone(),
+            ),
+            None => (None, None),
         };
         // The user's phone-number and LID user parts: mentions use either.
         let own_users: Vec<String> = self
@@ -208,8 +281,10 @@ impl NetworkTimeline for WhatsAppTimeline {
             let mut changes = store.changes();
             let mut items: Vec<TimelineItem> = Vec::new();
             let mut first = true;
+            // Whose names are shown.
+            let mut people: HashSet<String> = HashSet::new();
             loop {
-                match load(&store, &chat, &window).await {
+                match load(&store, &chat, root.as_deref(), &window).await {
                     Ok(rows) => {
                         // Who read our messages, so the items can say "seen by".
                         let own_ids: Vec<String> = rows
@@ -226,6 +301,12 @@ impl NetworkTimeline for WhatsAppTimeline {
                                 .unwrap_or_default()
                         };
                         let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+                        // The answers to the posts shown (an answer has none of its own).
+                        let threads = if is_group && root.is_none() {
+                            store.threads(&chat, ids.clone()).await.unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
                         let reactions = store.reactions(&chat, ids).await.unwrap_or_default();
                         let polls: Vec<String> = rows
                             .iter()
@@ -238,10 +319,13 @@ impl NetworkTimeline for WhatsAppTimeline {
                             store.poll_votes(&chat, polls).await.unwrap_or_default()
                         };
                         // Who the messages (and the ones they quote) mention, to name them.
-                        let wanted = mentions::wanted(rows.iter().flat_map(|r| {
+                        let latest = threads.iter().map(|thread| &thread.latest);
+                        let wanted = mentions::wanted(rows.iter().chain(latest).flat_map(|r| {
                             std::iter::once(&r.body)
                                 .chain(r.reply_to.as_ref().and_then(|q| q.body.as_ref()))
                         }));
+                        people = people_shown(&rows, &threads, &receipts, &reactions, &votes);
+                        people.extend(wanted.people().iter().cloned());
                         let mut names = mentions::names_for(&store, wanted).await;
                         if is_group {
                             names.member_labels =
@@ -258,6 +342,7 @@ impl NetworkTimeline for WhatsAppTimeline {
                         );
                         count_votes(&mut new_items, &votes, own.as_deref());
                         mark_own_answers(&mut new_items, own.as_deref());
+                        show_threads(&mut new_items, &threads, &names, own_name.as_deref());
                         if admin.load(std::sync::atomic::Ordering::Relaxed) {
                             allow_admin_delete(&mut new_items);
                         }
@@ -282,20 +367,12 @@ impl NetworkTimeline for WhatsAppTimeline {
                     }
                     Err(e) => tracing::warn!("cannot load WhatsApp messages: {e}"),
                 }
-                // Wait until this chat changes.
-                loop {
-                    tokio::select! {
-                        change = changes.recv() => match change {
-                            Ok(changed) if *changed == *chat => break,
-                            Ok(_) => {}
-                            Err(RecvError::Lagged(_)) => break,
-                            Err(RecvError::Closed) => return,
-                        },
-                        changed = reload.changed() => {
-                            if changed.is_err() { return; }
-                            break;
-                        }
-                    }
+                // Until this chat changes, or a name in it ("": anything may have).
+                let concerns = |changed: &str| {
+                    changed.is_empty() || *changed == *chat || people.contains(changed)
+                };
+                if !next_change(&mut changes, &mut reload, Instant::now(), concerns).await {
+                    return;
                 }
             }
         });
@@ -319,16 +396,18 @@ impl NetworkTimeline for WhatsAppTimeline {
         };
         let (mut rows, mut more) = self
             .store
-            .page(&self.chat, Some(start), usize::from(count))
+            .page(&self.chat, self.root.as_deref(), Some(start), usize::from(count))
             .await?;
-        if rows.is_empty() && !more && self.is_channel {
+        if rows.is_empty() && !more && self.root.is_some() {
+            // The post and all its answers: the phone only goes back through chats.
+        } else if rows.is_empty() && !more && self.is_channel {
             // Everything stored is shown: a channel's server has older posts.
             let network = self.network()?;
             let before = self.store.oldest_server_id(&self.chat).await?;
             if network.fetch_posts(&self.chat, before).await? > 0 {
                 (rows, more) = self
                     .store
-                    .page(&self.chat, Some(start), usize::from(count))
+                    .page(&self.chat, None, Some(start), usize::from(count))
                     .await?;
                 // There may be more on the server.
                 more |= !rows.is_empty();
@@ -357,7 +436,7 @@ impl NetworkTimeline for WhatsAppTimeline {
         mentions: Vec<estuary_base::api::types::Mention>,
     ) -> Result<(), CoreError> {
         self.network()?
-            .send_text(&self.chat, body, None, &mentions)
+            .send_text(&self.chat, self.root.as_deref(), body, None, &mentions)
             .await
     }
 
@@ -368,7 +447,13 @@ impl NetworkTimeline for WhatsAppTimeline {
         mentions: Vec<estuary_base::api::types::Mention>,
     ) -> Result<(), CoreError> {
         self.network()?
-            .send_text(&self.chat, body, Some(in_reply_to), &mentions)
+            .send_text(
+                &self.chat,
+                self.root.as_deref(),
+                body,
+                Some(in_reply_to),
+                &mentions,
+            )
             .await
     }
 
@@ -380,7 +465,7 @@ impl NetworkTimeline for WhatsAppTimeline {
     ) -> Result<(), CoreError> {
         // WhatsApp's own markup is in the text already; there is no HTML to send.
         self.network()?
-            .send_text_as(&self.chat, text, None, &[], forwarded)
+            .send_text_as(&self.chat, self.root.as_deref(), text, None, &[], forwarded)
             .await
     }
 
@@ -413,6 +498,10 @@ impl NetworkTimeline for WhatsAppTimeline {
     }
 
     async fn pinned(&self) -> Result<Vec<estuary_base::api::types::PinnedMessage>, CoreError> {
+        // They're the chat's.
+        if self.root.is_some() {
+            return Ok(Vec::new());
+        }
         self.network()?.pinned(&self.chat).await
     }
 
@@ -431,7 +520,11 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.members(&self.chat, query, limit).await
     }
 
+    /// Answers never count as unread, and seeing them doesn't read the chat.
     async fn mark_as_read(&self) -> Result<(), CoreError> {
+        if self.root.is_some() {
+            return Ok(());
+        }
         self.network()?.mark_read(&self.chat).await
     }
 
@@ -450,7 +543,7 @@ impl NetworkTimeline for WhatsAppTimeline {
         anonymous: bool,
         correct_answer: Option<String>,
     ) -> Result<(), CoreError> {
-        self.network()?
+        self.chat_network()?
             .send_poll(
                 &self.chat,
                 question,
@@ -473,7 +566,7 @@ impl NetworkTimeline for WhatsAppTimeline {
     }
 
     async fn send_event(&self, event: estuary_base::api::types::NewEvent) -> Result<(), CoreError> {
-        self.network()?.send_event(&self.chat, event).await
+        self.chat_network()?.send_event(&self.chat, event).await
     }
 
     async fn respond_to_event(
@@ -490,7 +583,9 @@ impl NetworkTimeline for WhatsAppTimeline {
         &self,
         upload: estuary_base::api::types::MediaUpload,
     ) -> Result<(), CoreError> {
-        self.network()?.send_media(&self.chat, upload).await
+        self.network()?
+            .send_media_in(&self.chat, self.root.as_deref(), upload, false)
+            .await
     }
 
     async fn send_location(
@@ -499,13 +594,15 @@ impl NetworkTimeline for WhatsAppTimeline {
         longitude: f64,
         description: Option<String>,
     ) -> Result<(), CoreError> {
-        self.network()?
+        self.chat_network()?
             .send_location(&self.chat, latitude, longitude, description)
             .await
     }
 
     async fn send_contact(&self, name: String, vcard: String) -> Result<(), CoreError> {
-        self.network()?.send_contact(&self.chat, name, vcard).await
+        self.chat_network()?
+            .send_contact(&self.chat, name, vcard)
+            .await
     }
 
     /// WhatsApp has no mentions in direct chats, where private replies go.
@@ -516,7 +613,7 @@ impl NetworkTimeline for WhatsAppTimeline {
         from_chat: String,
         event_id: String,
     ) -> Result<(), CoreError> {
-        self.network()?
+        self.chat_network()?
             .send_private_reply(&self.chat, body, &from_chat, &event_id)
             .await
     }
@@ -540,11 +637,18 @@ impl NetworkTimeline for WhatsAppTimeline {
         self.network()?.revoke(&self.chat, event_id).await
     }
 
+    /// Typing is told to chats: nobody would see it in a thread.
     async fn set_typing(&self, typing: bool) -> Result<(), CoreError> {
+        if self.root.is_some() {
+            return Ok(());
+        }
         self.network()?.send_typing(&self.chat, typing).await
     }
 
     async fn set_recording(&self, recording: bool) -> Result<(), CoreError> {
+        if self.root.is_some() {
+            return Ok(());
+        }
         self.network()?.send_recording(&self.chat, recording).await
     }
 
@@ -562,7 +666,7 @@ impl NetworkTimeline for WhatsAppTimeline {
     fn typing_activity(&self) -> BoxStream<'static, TypingActivity> {
         /// WhatsApp repeats "typing" while it lasts; without an update it has stopped.
         const EXPIRY: std::time::Duration = std::time::Duration::from_secs(25);
-        let Ok(network) = self.network() else {
+        let Ok(network) = self.chat_network() else {
             return futures_util::stream::empty().boxed();
         };
         network.chat_opened(&self.chat);
@@ -775,6 +879,70 @@ fn build_items(
     items
 }
 
+/// The ids of the people a timeline names: a new name for one of them changes it.
+fn people_shown(
+    rows: &[MessageRow],
+    threads: &[ThreadRow],
+    receipts: &[ReceiptRow],
+    reactions: &[ReactionRow],
+    votes: &[PollVoteRow],
+) -> HashSet<String> {
+    let mut people: HashSet<String> = HashSet::new();
+    for row in rows.iter().chain(threads.iter().map(|thread| &thread.latest)) {
+        people.insert(row.sender.clone());
+        people.extend(row.reply_to.as_ref().and_then(|reply| reply.sender.clone()));
+    }
+    people.extend(receipts.iter().map(|receipt| receipt.reader.clone()));
+    people.extend(reactions.iter().map(|reaction| reaction.sender.clone()));
+    people.extend(votes.iter().map(|vote| vote.voter.clone()));
+    people
+}
+
+/// Puts what was answered to each post on it: how many answers, and the latest with who wrote it
+/// (`own_name`: the user).
+fn show_threads(
+    items: &mut [TimelineItem],
+    threads: &[ThreadRow],
+    names: &MentionNames,
+    own_name: Option<&str>,
+) {
+    if threads.is_empty() {
+        return;
+    }
+    let by_post: HashMap<&str, &ThreadRow> =
+        threads.iter().map(|thread| (thread.root.as_str(), thread)).collect();
+    for item in items {
+        let TimelineItemContent::Event { event } = &mut item.content else {
+            continue;
+        };
+        let Some(thread) = event.event_id.as_deref().and_then(|id| by_post.get(id)) else {
+            continue;
+        };
+        let latest = &thread.latest;
+        let sender = if latest.from_me {
+            own_name.map(ToOwned::to_owned)
+        } else {
+            let label = || person_label(latest.sender_phone.as_deref(), &latest.sender);
+            Some(latest.sender_name.clone().unwrap_or_else(label))
+        };
+        event.thread = Some(ThreadInfo {
+            replies: thread.replies,
+            latest_sender: sender,
+            latest_text: plain_text(&latest.body, names),
+        });
+    }
+}
+
+/// `body` in a line of text, the people it mentions by name.
+fn plain_text(body: &StoredBody, names: &MentionNames) -> Option<String> {
+    let text = match mentions::text_of(body) {
+        Some((text, stored)) => mentions::show(text, stored, names)
+            .map_or_else(|| text.to_owned(), |(plain, _)| plain),
+        None => super::quote_text(body),
+    };
+    Some(text).filter(|text| !text.trim().is_empty())
+}
+
 /// Fills in polls' vote counts, the user's own choice, and who voted for what (an anonymous
 /// poll's too: each vote comes from its voter; the app keeps them hidden unless asked).
 fn count_votes(items: &mut [TimelineItem], votes: &[PollVoteRow], own: Option<&str>) {
@@ -852,7 +1020,7 @@ fn allow_admin_delete(items: &mut [TimelineItem]) {
             EventContent::Message { body } if !matches!(
                 body,
                 MessageBody::Redacted
-                    | MessageBody::UnableToDecrypt
+                    | MessageBody::UnableToDecrypt { .. }
                     | MessageBody::Unsupported { .. }
                     | MessageBody::Scheduled { .. }
             )
@@ -1029,13 +1197,16 @@ fn event(
         can_reply: !matches!(row.status, Status::Sending | Status::Failed) && shown,
         read_by,
         reactions,
+        // (Not answers to an announcement: WhatsApp has no edit for them.)
         can_edit: row.from_me
             && sent
+            && row.thread_root.is_none()
             && matches!(row.body, StoredBody::Text { .. })
             && chrono::Utc::now().timestamp_millis() - row.timestamp_ms < EDIT_WINDOW_MS,
         can_delete: row.from_me && sent && shown,
+        // Set by `show_threads`.
         thread: None,
-        thread_root: None,
+        thread_root: row.thread_root.clone(),
         local_id: matches!(row.status, Status::Sending | Status::Failed).then(|| row.id.clone()),
         link_preview: match &row.body {
             StoredBody::Text {
@@ -1086,6 +1257,7 @@ mod tests {
             reply_to: None,
             reply_sender_name: None,
             forwarded: 0,
+            thread_root: None,
         }
     }
 
@@ -1121,5 +1293,65 @@ mod tests {
         };
         assert_eq!(event.sender_name.as_deref(), Some("+15551234567"));
         assert_eq!(event.send_state, SendState::Sent);
+    }
+
+    #[test]
+    fn a_post_says_what_was_answered() {
+        let thread = ThreadRow {
+            root: "post".into(),
+            replies: 2,
+            latest: MessageRow {
+                sender_name: Some("Alice".into()),
+                thread_root: Some("post".into()),
+                ..row("answer", 2000)
+            },
+        };
+        let names = MentionNames::default();
+        let rows = [row("post", 1000), row("other", 1500), thread.latest.clone()];
+        let mut items = build_items("g@g.us", &rows, true, &[], &[], None, &names);
+        show_threads(&mut items, &[thread], &names, None);
+        let events: Vec<&TimelineEvent> = items
+            .iter()
+            .filter_map(|item| match &item.content {
+                TimelineItemContent::Event { event } => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            events[0].thread,
+            Some(ThreadInfo {
+                replies: 2,
+                latest_sender: Some("Alice".into()),
+                latest_text: Some("answer".into()),
+            })
+        );
+        assert_eq!((&events[1].thread, &events[1].thread_root), (&None, &None));
+        assert_eq!(events[2].thread_root.as_deref(), Some("post"));
+    }
+
+    #[tokio::test]
+    async fn changes_are_taken_together() {
+        let (tx, mut changes) = broadcast::channel::<Arc<str>>(16);
+        let (_grow, mut reload) = watch::channel(0_u64);
+        let concerns = |changed: &str| changed.is_empty() || changed == "chat";
+        let send = |chat: &str| drop(tx.send(Arc::from(chat)));
+
+        // Those right after a load wait for each other, and show with one more load.
+        let loaded = Instant::now();
+        for _ in 0..5 {
+            send("");
+        }
+        assert!(next_change(&mut changes, &mut reload, loaded, concerns).await);
+        assert!(loaded.elapsed() >= SETTLE);
+        assert!(changes.is_empty());
+        // After a quiet spell the first change shows at once, without waiting for more.
+        send("chat");
+        let at_once = next_change(&mut changes, &mut reload, loaded, concerns);
+        assert!(tokio::time::timeout(SETTLE * 10, at_once).await.unwrap());
+        assert!(changes.is_empty());
+        // Other chats' changes are nothing to load for.
+        send("other");
+        let waiting = next_change(&mut changes, &mut reload, loaded, concerns);
+        assert!(tokio::time::timeout(SETTLE * 2, waiting).await.is_err());
     }
 }

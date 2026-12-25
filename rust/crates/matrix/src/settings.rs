@@ -57,6 +57,9 @@ fn int(level: i64) -> Int {
     Int::try_from(level.clamp(-(1 << 52), 1 << 52)).unwrap_or_default()
 }
 
+/// How long the chat's details wait for whether it's in the server's room directory.
+const DIRECTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 pub(super) async fn details(
     client: &Client,
     room: &Room,
@@ -183,12 +186,16 @@ pub(super) async fn details(
             _ => HistoryVisibility::Shared,
         }),
         guest_access: Some(room.guest_access() == GuestAccess::CanJoin),
-        in_directory: room
-            .privacy_settings()
-            .get_room_visibility()
-            .await
-            .ok()
-            .map(|v| v == Visibility::Public),
+        // The one thing here only the server knows, and only the access screen's switch needs:
+        // the rest doesn't wait long for it.
+        in_directory: tokio::time::timeout(
+            DIRECTORY_TIMEOUT,
+            room.privacy_settings().get_room_visibility(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|v| v == Visibility::Public),
         power_levels: levels.map(|l| power_levels_of(&l)),
         server_acl,
         only_admins_send: None,
@@ -203,6 +210,8 @@ pub(super) async fn details(
         only_admins_share_link: None,
         peer_username: None,
         has_own_avatar,
+        has_left: false,
+        answers_in_threads: false,
     })
 }
 

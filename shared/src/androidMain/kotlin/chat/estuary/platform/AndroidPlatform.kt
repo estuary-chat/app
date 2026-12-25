@@ -49,6 +49,8 @@ import java.lang.ref.WeakReference
  * the app's task; toasts and the clipboard need only the application.
  */
 class AndroidPlatform(private val app: Application, private val scope: CoroutineScope) : Platform {
+    override val systemName: String =
+        "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL})"
 
     private var resumed = WeakReference<Activity>(null)
 

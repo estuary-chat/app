@@ -455,6 +455,13 @@ pub(crate) struct Wanted {
     groups: Vec<String>,
 }
 
+impl Wanted {
+    /// The people's JIDs (phone-number and LID forms).
+    pub(crate) fn people(&self) -> &[String] {
+        &self.people
+    }
+}
+
 /// Who `bodies` may mention.
 pub(crate) fn wanted<'a>(bodies: impl IntoIterator<Item = &'a StoredBody>) -> Wanted {
     let mut wanted = Wanted::default();

@@ -282,13 +282,15 @@ fun MessageActionsSheet(
     accountId: String = "",
     /** Opened from the keyboard (Enter on the chosen message): its first row is highlighted at once. */
     fromKeys: Boolean = false,
+    /** Reactions can be sent (not to a group the user left). */
+    canReact: Boolean = true,
 ) {
     var picking by remember { mutableStateOf(false) }
-    val sent = event.eventId != null
+    val sent = event.eventId != null && canReact
     val platform = LocalApp.current.platform
     // With a keyboard, each row shows the command that does the same from the message box.
     val commands = platform.mouseAndKeyboard
-    // The six quick reactions: the user's own or their most used (Settings › Preferences).
+    // The six quick reactions: the user's own or their most used (Settings › Emoji and reactions).
     val emojiPrefsStore = LocalApp.current.preferences("emoji")
     val emojiPrefs = remember { EmojiPrefs(emojiPrefsStore) }
     val quick = remember { emojiPrefs.quickReactions() }

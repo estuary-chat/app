@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The app lock (Settings › Preferences › Privacy). While [AppPrefs.appLock] is on, the app's
+ * The app lock (Settings › Privacy). While [AppPrefs.appLock] is on, the app's
  * screens are replaced by a lock screen ([AppLockHost]) until the user unlocks with fingerprint,
  * face or the phone's screen lock ([LockPrompt]): when the process starts, and when the app comes
  * back after more than [AppPrefs.appLockDelaySeconds] in the background. Notifications are not

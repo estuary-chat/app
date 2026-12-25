@@ -15,6 +15,7 @@
 
 mod address;
 pub mod calls;
+mod catch_up;
 mod convert;
 mod extras;
 mod forward;
@@ -69,7 +70,7 @@ use tokio::sync::{
     broadcast::{self, error::RecvError},
     watch,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 pub use self::trust::FollowedVerification;
 use self::{
@@ -145,8 +146,8 @@ impl MatrixContext {
                 None::<&Path>,
             )
             .handle_refresh_tokens()
-            // Cross-signing and key backup are left untouched until the verification and
-            // recovery screens exist (milestone 7), so signing in never alters account security.
+            // Cross-signing and key backup are only set up when the user says so (the security
+            // screen, shown after a sign-in too), so signing in never alters account security.
             .with_encryption_settings(EncryptionSettings {
                 auto_enable_cross_signing: false,
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
@@ -270,8 +271,9 @@ pub struct MatrixNetwork {
 
 /// Events kept off a timeline even though the app doesn't know them: their senders' own
 /// bookkeeping (call keys and members, bridges' delivery reports and markers, the data of
-/// Nordeck's extensions: whiteboards, poll votes), not messages.
-const UNSHOWN_TYPES: [&str; 8] = [
+/// widgets such as Nordeck's and Estuary's own), not messages. What types start with; the app's
+/// setting begins with the same ones (`AppPrefs.DEFAULT_HIDDEN_TYPES`).
+const UNSHOWN_TYPES: [&str; 9] = [
     "io.element.call.",
     "org.matrix.msc4143.",
     "org.matrix.msc3401.call",
@@ -280,7 +282,34 @@ const UNSHOWN_TYPES: [&str; 8] = [
     "com.beeper.message_send_status",
     "fi.mau.dummy.",
     "net.nordeck.",
+    "chat.estuary.widget.",
 ];
+
+/// The types the user keeps off timelines instead of [`UNSHOWN_TYPES`] (Settings), once the app
+/// has said ([`set_hidden_types`]).
+static HIDDEN_TYPES: std::sync::RwLock<Option<Vec<String>>> = std::sync::RwLock::new(None);
+
+/// Keeps events whose type starts with one of `types` off the timelines opened from now on, in
+/// place of the default ones.
+pub fn set_hidden_types(types: Vec<String>) {
+    let types = types.into_iter().filter(|kind| !kind.trim().is_empty()).collect();
+    *HIDDEN_TYPES.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(types);
+}
+
+/// Whether the user (or the defaults) keep message events of this type off timelines.
+fn is_hidden_type(event_type: &str) -> bool {
+    match &*HIDDEN_TYPES.read().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        Some(types) => types.iter().any(|hidden| event_type.starts_with(hidden.as_str())),
+        None => UNSHOWN_TYPES.iter().any(|hidden| event_type.starts_with(hidden)),
+    }
+}
+
+/// Now, in Unix milliseconds.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 /// What a timeline shows: what the SDK shows by default, and also messages of a type it doesn't
 /// know (shown by their fallback text) and events it doesn't know (shown as unsupported, which
@@ -315,8 +344,7 @@ fn shown_event(
                 && !matches!(content.relates_to, Some(Relation::Replacement(_)))
         }
         Some(AnyMessageLikeEventContent::_Custom { .. }) => {
-            let event_type = event.event_type().to_string();
-            !UNSHOWN_TYPES.iter().any(|unshown| event_type.starts_with(unshown))
+            !is_hidden_type(&event.event_type().to_string())
         }
         _ => false,
     }
@@ -421,7 +449,7 @@ impl MatrixNetwork {
             },
         );
 
-        // Widget events of every room the sync covers, for the chats' Extensions.
+        // Widget events of every room the sync covers, for the chats' Widgets.
         widgets::keep_live(&client);
 
         let (chats_tx, chats) = watch::channel(None);
@@ -433,7 +461,13 @@ impl MatrixNetwork {
         let (active_calls_tx, active_calls) = watch::channel(Vec::new());
         let reads = Arc::new(reads::Reads::default());
         let people = people::People::new();
+        let subscriptions = subscriptions::RoomSubscriptions::new(sync_service.room_list_service());
         let tasks = vec![
+            runtime::spawn_guarded(catch_up::find_missing_rooms(
+                client.clone(),
+                sync_service.clone(),
+                subscriptions.clone(),
+            )),
             runtime::spawn_guarded(mirror_spaces(
                 space_service.clone(),
                 client.clone(),
@@ -454,8 +488,8 @@ impl MatrixNetwork {
                 lists.clone(),
             )),
             runtime::spawn_guarded({
-                let (reads, client) = (reads.clone(), client.clone());
-                async move { reads.resend(client).await }
+                let (reads, client, index) = (reads.clone(), client.clone(), index.clone());
+                async move { reads.resend(client, index).await }
             }),
             runtime::spawn_guarded({
                 let (reads, index) = (reads.clone(), index.clone());
@@ -476,7 +510,6 @@ impl MatrixNetwork {
             runtime::spawn_guarded(watch_session(client.clone(), handle.clone(), keys)),
         ];
         sync_service.start().await;
-        let subscriptions = subscriptions::RoomSubscriptions::new(sync_service.room_list_service());
 
         Ok(Arc::new(Self {
             subscriptions,
@@ -560,28 +593,30 @@ impl Network for MatrixNetwork {
     async fn set_push(
         &self,
         target: Option<estuary_base::api::types::PushTarget>,
-        app_ids: Vec<String>,
+        replaces: Vec<String>,
     ) -> Result<(), CoreError> {
         use matrix_sdk::ruma::{
             api::client::push::{PusherIds, PusherInit, PusherKind, get_pushers},
             push::{HttpPusherData, PushFormat},
         };
-        let existing = self
-            .client
-            .send(get_pushers::v3::Request::new())
-            .await
-            .map_err(|e| CoreError::network(format!("cannot read the push settings: {e}")))?;
-        for pusher in existing.pushers {
-            let ours = app_ids.contains(&pusher.ids.app_id);
-            let current = target
-                .as_ref()
-                .is_some_and(|t| t.app_id == pusher.ids.app_id && t.pushkey == pusher.ids.pushkey);
-            if ours && !current {
-                self.client
-                    .pusher()
-                    .delete(pusher.ids.clone())
-                    .await
-                    .map_err(|e| CoreError::network(format!("cannot remove an old push setting: {e}")))?;
+        if !replaces.is_empty() {
+            let existing = self
+                .client
+                .send(get_pushers::v3::Request::new())
+                .await
+                .map_err(|e| CoreError::network(format!("cannot read the push settings: {e}")))?;
+            // These are the whole account's: the other devices' stay.
+            let current = target.as_ref().map(|target| target.pushkey.as_str());
+            for pusher in existing.pushers {
+                if is_replaced(&pusher.ids.pushkey, &replaces, current) {
+                    self.client
+                        .pusher()
+                        .delete(pusher.ids.clone())
+                        .await
+                        .map_err(|e| {
+                            CoreError::network(format!("cannot remove an old push setting: {e}"))
+                        })?;
+                }
             }
         }
         if let Some(target) = target {
@@ -691,12 +726,7 @@ impl Network for MatrixNetwork {
                 animated: false,
             }),
         };
-        self.client
-            .media()
-            .get_media_content(&request, false)
-            .await
-            .map(Some)
-            .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
+        self.picture(&request, false).await
     }
 
     async fn load_full_avatar(&self, avatar: &str) -> Result<Option<Vec<u8>>, CoreError> {
@@ -708,12 +738,7 @@ impl Network for MatrixNetwork {
             source: MediaSource::Plain(OwnedMxcUri::from(avatar)),
             format: MediaFormat::File,
         };
-        self.client
-            .media()
-            .get_media_content(&request, true)
-            .await
-            .map(Some)
-            .map_err(|e| CoreError::network(format!("cannot download the avatar: {e}")))
+        self.picture(&request, true).await
     }
 
     async fn chat_details(
@@ -783,6 +808,31 @@ impl Network for MatrixNetwork {
             .set_unread_flag(unread)
             .await
             .map_err(|e| CoreError::network(format!("cannot mark it: {e}")))
+    }
+
+    async fn mark_chat_read(&self, chat_id: &str) -> Result<(), CoreError> {
+        let room = self.room(chat_id)?;
+        let id = room.room_id().to_owned();
+        // Read at once in the inbox, up to the message it shows (whose server's clock may be
+        // ahead of ours); the receipt follows, and is kept if it can't go now.
+        let shown = latest_preview(&room, None).await.1.unwrap_or(0);
+        self.reads.mark(id.clone(), now_ms().max(shown), None);
+        let reads = self.reads.clone();
+        runtime::handle().spawn(async move {
+            match catch_up::newest_event(&room).await {
+                Some((event, at)) => {
+                    reads.mark(id, now_ms().max(shown).max(at), Some(event.clone()));
+                    reads.send(&room, event).await;
+                }
+                // Nothing to send a receipt for: only the mark goes.
+                None => {
+                    if let Err(e) = room.set_unread_flag(false).await {
+                        debug!("cannot clear a chat's unread mark: {e}");
+                    }
+                }
+            }
+        });
+        Ok(())
     }
 
     async fn prefs(&self) -> Result<estuary_base::api::types::AccountPrefs, CoreError> {
@@ -1420,6 +1470,12 @@ impl MatrixNetwork {
     }
 }
 
+/// Whether a registered push address is one this device had before (`replaces`) and no longer
+/// uses. Any other belongs to another of the account's devices.
+fn is_replaced(pushkey: &str, replaces: &[String], current: Option<&str>) -> bool {
+    current != Some(pushkey) && replaces.iter().any(|old| old == pushkey)
+}
+
 fn room_error(action: &str, error: matrix_sdk::Error) -> CoreError {
     match error.client_api_error_kind() {
         Some(ErrorKind::NotFound) => CoreError::not_found(format!("{action}: not found")),
@@ -1618,6 +1674,27 @@ async fn mutual_rooms(
     Some(rooms)
 }
 
+/// How long an avatar may take: matrix-sdk sets no limit on downloads and tries a server that
+/// can't reach the picture again for many minutes.
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(20);
+
+impl MatrixNetwork {
+    /// A small picture (an avatar); `None` if the server says there's no such picture.
+    async fn picture(
+        &self,
+        request: &matrix_sdk::media::MediaRequestParameters,
+        use_cache: bool,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let media = self.client.media();
+        match tokio::time::timeout(PICTURE_TIMEOUT, media.get_media_content(request, use_cache)).await {
+            Ok(Ok(bytes)) => Ok(Some(bytes)),
+            Ok(Err(e)) if matches!(e.client_api_error_kind(), Some(ErrorKind::NotFound)) => Ok(None),
+            Ok(Err(e)) => Err(CoreError::network(format!("cannot download the avatar: {e}"))),
+            Err(_) => Err(CoreError::network("the avatar takes too long to download")),
+        }
+    }
+}
+
 async fn chat_summary(room: &Room, account_id: &Arc<str>) -> ChatSummary {
     listed_chat(room, account_id, None).await
 }
@@ -1748,6 +1825,14 @@ async fn latest_preview(
         // An invite carries no time of its own (0.20's was when it was first seen, made up), so
         // invites, listed first, keep no time and go by name among themselves.
         LatestEventValue::RemoteInvite { .. } => (None, None),
+        // No message among the little that was synced: the chat keeps its place by its newest
+        // event's time, and its history is looked through (see `catch_up`).
+        LatestEventValue::None if room.state() == RoomState::Joined => {
+            if people.is_some() {
+                catch_up::fill_once(room);
+            }
+            (None, catch_up::newest_event(room).await.map(|(_, at)| at))
+        }
         LatestEventValue::None => (None, None),
     }
 }
@@ -1919,6 +2004,17 @@ mod tests {
             "type": event_type, "state_key": "_@alice:example.org_DEVICE", "content": content,
             "event_id": "$state", "sender": "@alice:example.org", "origin_server_ts": 1,
         })
+    }
+
+    /// Setting up push here leaves the account's other phones' push alone.
+    #[test]
+    fn only_this_devices_old_push_addresses_are_replaced() {
+        let replaces = ["old".to_owned(), "new".to_owned()];
+        assert!(super::is_replaced("old", &replaces, Some("new")));
+        assert!(super::is_replaced("old", &replaces, None));
+        assert!(!super::is_replaced("new", &replaces, Some("new")));
+        assert!(!super::is_replaced("other phone", &replaces, Some("new")));
+        assert!(!super::is_replaced("other phone", &replaces, None));
     }
 
     /// Calls' membership state stays off the timeline; other state changes don't.

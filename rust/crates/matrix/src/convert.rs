@@ -6,20 +6,22 @@ use matrix_sdk::ruma::{
     MilliSecondsSinceUnixEpoch, OwnedUserId, UserId,
     events::{StateEventContentChange, room::message::MessageType},
 };
+use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::{
     eyeball_im::VectorDiff,
     timeline::{
-        AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, InReplyToDetails,
-        MemberProfileChange, MembershipChange as SdkMembershipChange, MsgLikeKind, OtherState,
-        Profile, RoomMembershipChange, TimelineDetails, TimelineItem as SdkTimelineItem,
-        TimelineItemContent as SdkContent, TimelineItemKind, VirtualTimelineItem,
+        AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
+        InReplyToDetails, MemberProfileChange, MembershipChange as SdkMembershipChange,
+        MsgLikeKind, OtherState, Profile, RoomMembershipChange, TimelineDetails,
+        TimelineItem as SdkTimelineItem, TimelineItemContent as SdkContent, TimelineItemKind,
+        VirtualTimelineItem,
     },
 };
 
 use estuary_base::api::types::{
     EventContent, MediaInfo, MediaKind, MembershipChange, MessageBody, PollAnswer, PollInfo,
     ReactionGroup, Reactor, ReadReceipt, ReplyChat, ReplyPreview, SendState, StateChange,
-    TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent,
+    TimelineDiff, TimelineEvent, TimelineItem, TimelineItemContent, UndecryptableReason,
 };
 
 use super::{
@@ -35,6 +37,24 @@ pub(super) struct Shown {
     pub(super) body: MessageBody,
     pub(super) forwarded: Option<Forwarded>,
     pub(super) private_reply: Option<PrivateReply>,
+}
+
+/// Why `message` can't be read, for its bubble to say.
+fn undecryptable_reason(message: &EncryptedMessage) -> UndecryptableReason {
+    let EncryptedMessage::MegolmV1AesSha2 { cause, .. } = message else {
+        return UndecryptableReason::Waiting;
+    };
+    match cause {
+        UtdCause::Unknown => UndecryptableReason::Waiting,
+        UtdCause::SentBeforeWeJoined => UndecryptableReason::BeforeJoining,
+        UtdCause::VerificationViolation => UndecryptableReason::SenderChanged,
+        UtdCause::UnsignedDevice | UtdCause::UnknownDevice => UndecryptableReason::SenderUnverified,
+        UtdCause::HistoricalMessageAndBackupIsDisabled => UndecryptableReason::NoBackup,
+        UtdCause::HistoricalMessageAndDeviceIsUnverified => UndecryptableReason::NeedsVerification,
+        UtdCause::WithheldForUnverifiedOrInsecureDevice => UndecryptableReason::OnlyVerifiedDevices,
+        UtdCause::WithheldBySender => UndecryptableReason::NotShared,
+        UtdCause::Malformed => UndecryptableReason::Malformed,
+    }
 }
 
 /// The content of event JSON `json` if it may be a forward or a private reply (a cheap test
@@ -764,7 +784,9 @@ fn message_body(kind: &MsgLikeKind) -> MessageBody {
         }
         MsgLikeKind::Poll(poll) => poll_body(poll, None, false, None),
         MsgLikeKind::Redacted => MessageBody::Redacted,
-        MsgLikeKind::UnableToDecrypt(_) => MessageBody::UnableToDecrypt,
+        MsgLikeKind::UnableToDecrypt(message) => MessageBody::UnableToDecrypt {
+            reason: undecryptable_reason(message),
+        },
         MsgLikeKind::Other(other) => MessageBody::Unsupported {
             event_type: other.event_type().to_string(),
         },

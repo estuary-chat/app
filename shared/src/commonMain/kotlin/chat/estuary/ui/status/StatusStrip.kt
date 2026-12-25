@@ -20,7 +20,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import chat.estuary.app.LocalApp
 import chat.estuary.core.StatusAuthor
 import chat.estuary.core.whatsAppStatusesFlow
@@ -35,22 +36,24 @@ import chat.estuary.resources.Res
 import chat.estuary.resources.status_add
 import chat.estuary.resources.status_my
 import chat.estuary.ui.common.InitialsAvatar
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * WhatsApp status updates of every account, by author (Preferences › WhatsApp Status): kept
- * current while shown; empty while [enabled] is off.
+ * WhatsApp status updates of every account, by author (Settings › WhatsApp): kept
+ * current while the app is on screen (each change reads them all again, so not in the
+ * background); empty while [enabled] is off.
  */
 @Composable
 fun rememberStatuses(enabled: Boolean): List<StatusAuthor> {
     val app = LocalApp.current
-    val statuses by produceState(emptyList<StatusAuthor>(), enabled) {
-        if (!enabled) {
-            value = emptyList()
-            return@produceState
-        }
-        app.core.get().whatsAppStatusesFlow().collect { value = it }
+    val updates: Flow<List<StatusAuthor>> = remember(enabled) {
+        if (enabled) flow { emitAll(app.core.get().whatsAppStatusesFlow()) } else flowOf(emptyList())
     }
+    val statuses by updates.collectAsStateWithLifecycle(emptyList())
     return statuses
 }
 

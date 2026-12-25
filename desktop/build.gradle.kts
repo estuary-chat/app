@@ -1,4 +1,5 @@
 import chat.estuary.build.AppImageTask
+import chat.estuary.build.LinuxMenuTask
 import chat.estuary.build.MsixTask
 import chat.estuary.build.WindowsPe
 import chat.estuary.build.DebPackage
@@ -83,6 +84,10 @@ val macPackageVersion: String = if (!appVersion.startsWith("0.")) appVersion els
         .get()
 
 
+// How Linux docks know the app's windows: AWT names them after the main class (see Main.kt).
+val desktopMainClass = "chat.estuary.desktop.MainKt"
+val linuxWindowClass: String = LinuxMenuTask.windowClass(desktopMainClass)
+
 // The app icon (src/main/resources/estuary.svg, also the window's and the tray's) for the installers.
 val desktopIcons = tasks.register<JavaExec>("desktopIcons") {
     group = "build"
@@ -116,7 +121,7 @@ val bundleCore = tasks.register<Sync>("bundleCore") {
 
 compose.desktop {
     application {
-        mainClass = "chat.estuary.desktop.MainKt"
+        mainClass = desktopMainClass
         // JNA loads the Rust core with System.load, which Java 24+ calls a restricted method.
         jvmArgs += "--enable-native-access=ALL-UNNAMED"
         jvmArgs += "-Destuary.appVersion=$appVersion"
@@ -124,6 +129,8 @@ compose.desktop {
         // object headers of 8 bytes instead of 12 or 16 (a tenth or more of the heap); while idle
         // the collector runs every minute, giving back memory it no longer needs, and keeps less
         // spare; repeated strings (names, ids) are stored once; no performance-counter file.
+        // DontCompileHugeMethods off: otherwise Java only ever interprets functions over 8,000 bytes
+        // of bytecode, such as the chat screen's biggest composables.
         jvmArgs += listOf(
             "-XX:+UseCompactObjectHeaders",
             "-XX:G1PeriodicGCInterval=60000",
@@ -131,6 +138,7 @@ compose.desktop {
             "-XX:MaxHeapFreeRatio=30",
             "-XX:+UseStringDeduplication",
             "-XX:-UsePerfData",
+            "-XX:-DontCompileHugeMethods",
         )
 
         nativeDistributions {
@@ -217,6 +225,7 @@ tasks.register<AppImageTask>("packageAppImageFile") {
     val arch = if (hostArch == "arm64") "aarch64" else "x86_64"
     appImageDir.set(layout.buildDirectory.dir("compose/binaries/main/app/Estuary"))
     icon.set(layout.buildDirectory.file("icons/estuary.png"))
+    windowClass.set(linuxWindowClass)
     runtimeLicense.set(layout.projectDirectory.file("linux/appimage-runtime-license.txt"))
     appName.set("Estuary")
     id.set("estuary")
@@ -323,6 +332,26 @@ tasks.matching { it.name == "packageDeb" || it.name == "packageReleaseDeb" }.con
     }
 }
 
+// Both show Estuary's icon in the app menu and the dock, not Java's (LinuxMenuTask, buildSrc, says
+// why that takes a jpackage of our own in front).
+val linuxMenu = tasks.register<LinuxMenuTask>("linuxMenu") {
+    description = "Writes the icon and the app-menu entry of the DEB and the RPM."
+    dependsOn(desktopIcons)
+    javaHome.set(compose.desktop.application.javaHome)
+    launcher.set("Estuary")
+    windowClass.set(linuxWindowClass)
+    icon.set(layout.buildDirectory.file("icons/estuary.png"))
+    outputDir.set(layout.buildDirectory.dir("linux-menu"))
+}
+tasks.withType<AbstractJPackageTask>()
+    .matching { it.name in setOf("packageDeb", "packageReleaseDeb", "packageRpm", "packageReleaseRpm") }
+    .configureEach {
+        dependsOn(linuxMenu)
+        val menu = layout.buildDirectory.dir("linux-menu")
+        inputs.dir(menu.map { it.dir("resources") }).withPropertyName("linuxMenu").withPathSensitivity(PathSensitivity.RELATIVE)
+        javaHome.set(menu.map { it.asFile.path })
+    }
+
 // The RPM requires the system libraries the app links against (RpmPackage, buildSrc, says why
 // jpackage leaves them out when it builds on Ubuntu), read from the app's folder once
 // createDistributable has made it.
@@ -359,7 +388,8 @@ tasks.matching { it.name == "createDistributable" }.configureEach {
 
 // Runs from Gradle load the core that :bindings builds for this computer (for its tests too).
 tasks.withType<JavaExec>().matching { it.name == "run" }.configureEach {
-    dependsOn(":bindings:cargoHostBuild", ":bindings:cargoWebViewBuild")
+    // (The icon: Compose shows it in the Dock on a Mac, instead of Java's.)
+    dependsOn(desktopIcons, ":bindings:cargoHostBuild", ":bindings:cargoWebViewBuild")
     systemProperty(
         "jna.library.path",
         listOf("bindings/build/rust/host", "bindings/build/rust/webview")

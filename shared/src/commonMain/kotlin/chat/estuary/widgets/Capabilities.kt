@@ -1,6 +1,6 @@
 package chat.estuary.widgets
 
-/** What a widget API capability lets an extension do, for asking the user in plain words. */
+/** What a widget API capability lets a widget do, for asking the user in plain words. */
 enum class CapabilityAction {
     /** Read events of a type (messages: decrypted ones in encrypted rooms). */
     ReadEvents,
@@ -62,11 +62,11 @@ fun describeCapability(capability: String): CapabilityInfo {
     }
 }
 
-/** Whether a capability lets the extension read what people write (worth a warning). */
+/** Whether a capability lets the widget read what people write (worth a warning). */
 fun CapabilityInfo.readsMessages(): Boolean =
     action == CapabilityAction.ReadEvents && (eventType == "m.room.message" || eventType == "m.room.encrypted" || eventType == "m.sticker")
 
-/** Whether it lets the extension act as the user (send or change things). */
+/** Whether it lets the widget act as the user (send or change things). */
 fun CapabilityInfo.actsAsUser(): Boolean =
     action == CapabilityAction.SendEvents || action == CapabilityAction.SendState ||
         action == CapabilityAction.SendToDevice || action == CapabilityAction.Schedule

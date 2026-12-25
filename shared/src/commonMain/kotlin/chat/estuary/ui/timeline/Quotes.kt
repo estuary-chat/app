@@ -125,9 +125,11 @@ fun Modifier.quoteBars(text: AnnotatedString, layout: () -> TextLayoutResult?, c
         val result = layout() ?: return@drawBehind
         if (result.layoutInput.text.text != text.text) return@drawBehind
         val width = 3.dp.toPx()
+        val laidOut = result.laidOutLength
         for (bar in bars) {
+            if (bar.start >= laidOut) continue
             val first = result.getLineForOffset(bar.start)
-            val last = result.getLineForOffset((bar.end - 1).coerceAtLeast(bar.start))
+            val last = result.getLineForOffset((minOf(bar.end, laidOut) - 1).coerceAtLeast(bar.start))
             val top = result.getLineTop(first)
             val bottom = result.getLineBottom(last)
             val x = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
@@ -135,3 +137,10 @@ fun Modifier.quoteBars(text: AnnotatedString, layout: () -> TextLayoutResult?, c
         }
     }
 }
+
+/**
+ * How much of the text has a place: with a maximum of lines, asking for the line or the bounds of
+ * a character past them can throw (paragraphs after the last line aren't laid out).
+ */
+internal val TextLayoutResult.laidOutLength: Int
+    get() = if (lineCount == 0) 0 else getLineEnd(lineCount - 1).coerceAtMost(layoutInput.text.length)

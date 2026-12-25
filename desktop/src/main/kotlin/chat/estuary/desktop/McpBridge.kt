@@ -111,7 +111,7 @@ internal object McpBridge {
             // The stateless protocol: over HTTP the headers repeat the body.
             headers[McpProtocol.HEADER_VERSION] = version
             method?.let { headers[McpProtocol.HEADER_METHOD] = it }
-            if (method == "tools/call") (params?.get("name") as? JsonPrimitive)?.contentOrNull?.let { headers[McpProtocol.HEADER_NAME] = it }
+            if (method == "tools/call") (params["name"] as? JsonPrimitive)?.contentOrNull?.let { headers[McpProtocol.HEADER_NAME] = it }
         } else if (method != "initialize") {
             agreed?.let { headers[McpProtocol.HEADER_VERSION] = it }
             session?.let { headers[McpProtocol.HEADER_SESSION] = it }
